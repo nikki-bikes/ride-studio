@@ -2,6 +2,6 @@
 // MapShare name (used for the "Garmin MapShare" backup link on your map).
 // The setup page (setup.html) writes this for you to paste in.
 window.TRACKER_SETTINGS = {
-  workerUrl: "",
-  mapshareId: "",
+  workerUrl: "https://ride-tracker.nsandhoff.workers.dev",
+  mapshareId: "nikkibikes",
 };
