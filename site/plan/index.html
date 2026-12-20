@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Planner · Ride Studio</title>
+  <meta name="theme-color" content="#14181a" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon-192.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="plan.css?v=202612200036" />
+</head>
+<body>
+  <!-- First screen: the map (pinned at the top), the tool buttons, the A–B
+       totals with the profile zoom, and the elevation profile. Ride choice,
+       units, routes and offline maps scroll up under the map. -->
+  <div class="screen">
+    <div class="top-fixed">
+      <div class="map-wrap">
+        <div id="map"></div>
+        <button id="net" class="net" type="button" data-state=""><i></i><b>…</b></button>
+        <div id="map-note" class="map-note" hidden></div>
+        <button id="btn-full" class="map-btn" type="button" title="Full-screen map" aria-label="Full-screen map" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path class="i-open" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path class="i-close" d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="btn-locate" class="fab" type="button" title="Show my location" aria-label="Show my location">◎</button>
+      </div>
+    </div>
+
+    <div class="tools">
+      <button id="btn-a-here" type="button" title="A = my location">A = me</button>
+      <button id="btn-split" type="button" aria-pressed="false" title="Split at C">Split C</button>
+      <button id="btn-swap" type="button" title="Swap A and B" aria-label="Swap A and B">A ⇄ B</button>
+      <button id="btn-fit" type="button" title="Fit A–B">Fit A–B</button>
+      <button id="btn-whole" type="button" title="Whole route">Whole</button>
+      <button id="btn-clear" type="button" title="Clear A and B">Clear</button>
+    </div>
+
+    <section class="pf-band" aria-label="Elevation profile">
+      <div class="pf-head">
+        <div class="stats-big" id="stats">
+          <div class="stat big"><span class="k">Distance A–B</span><span class="v" id="s-dist">–</span></div>
+          <div class="stat big"><span class="k">Climb</span><span class="v" id="s-up">–</span></div>
+          <div class="stat big"><span class="k">Descent</span><span class="v" id="s-down">–</span></div>
+        </div>
+        <p id="hint" class="hint pf-hint">Tap the route or the profile to set A, then B.</p>
+        <span class="pf-zoom"><button id="pf-out" type="button" aria-label="Zoom profile out">−</button><button id="pf-in" type="button" aria-label="Zoom profile in">+</button></span>
+      </div>
+      <div class="profile"><svg id="profile" role="img" aria-label="Elevation profile of the route"></svg></div>
+      <p id="s-pos" class="pos"></p>
+    </section>
+    <div class="more" aria-hidden="true">▾ rides, routes and offline maps</div>
+  </div>
+
+  <section class="sheet" aria-label="Planning">
+    <div class="ride-row">
+      <select id="ride" aria-label="Ride"></select>
+      <div class="units" role="group" aria-label="Units">
+        <button type="button" data-units="imperial">mi</button>
+        <button type="button" data-units="metric">km</button>
+      </div>
+    </div>
+
+    <div class="route-list" id="route-tabs"></div>
+
+    <details class="offline" id="offline" open>
+      <summary>Offline map</summary>
+      <p id="off-status" class="hint">Checking…</p>
+      <div class="build-now">
+        <button id="btn-build" type="button">Build maps now</button>
+        <span id="build-msg" class="hint">For routes just added or changed. Otherwise maps are built once a day.</span>
+        <form id="build-pw" class="build-pw" hidden><input id="build-pw-in" type="password" placeholder="Admin password" autocomplete="current-password" /><button type="submit">OK</button></form>
+      </div>
+      <p class="hint small">Tick a route under <b>Offline</b> to keep its map on the phone: the area 5 km either side of it, 10 km around towns and 15 km around cities. Route lines and elevation for every route are kept automatically. A route's map is rebuilt once a day after the route changes (or tap <b>Build maps now</b>); ↻ downloads the new one.</p>
+      <p class="hint small" data-ios-browser hidden><b>iPhone / iPad:</b> add the planner to your Home Screen first (Safari → <b>Share</b> → <b>Add to Home Screen</b>), then open it from that icon and save maps there. Maps saved in a Safari tab stay in Safari, and Safari may clear them after a week unused.</p>
+    </details>
+    <p class="credits">Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · <a href="https://protomaps.com">Protomaps</a> · towns: <a href="https://www.geonames.org/">GeoNames</a></p>
+    <p class="plan-app" data-rs-install="plan" hidden>Use the planner a lot? <a href="#">Download the Ride planner app</a>: its own icon on your home screen, straight to the planner, no signal needed.</p>
+    <p class="credits"><a href="../studio.html">Ride Studio</a> <span id="app-ver"></span></p>
+  </section>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/dist/pmtiles.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@protomaps/basemaps@5.7.2/dist/basemaps.js"></script>
+  <script src="../settings.js"></script>
+  <script src="../js/viewkey.js"></script>
+  <script src="../js/units.js?v=202612191340"></script>
+  <script src="../js/geo.js?v=202612142344"></script>
+  <script src="../js/progress.js?v=202612160407"></script>
+  <script src="plan.js?v=202612200036"></script>
+  <script src="../js/ios.js?v=202612181140"></script>
+<script src="../js/app.js?v=202612200342"></script>
+</body>
+</html>

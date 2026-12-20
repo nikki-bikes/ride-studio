@@ -1,0 +1,191 @@
+/* Ride Studio as an app on the home screen.
+ *
+ * Two installable apps share this site:
+ *   - Ride Studio (app.webmanifest, from the Studio page): the rider's app,
+ *     with a tab bar: Studio, Map, Album, Plan, Workshop, Go; Base Camp opens from the gear on Studio.
+ *   - RideTracker (map.webmanifest, from the live map): for followers, with
+ *     two tabs: Map and Photo album.
+ * The tab bars only appear inside the installed apps; in a browser the
+ * pages look as they always have. Each app's start address says which one
+ * it is (?app=rider / ?app=map), remembered for that app window.
+ *
+ * Also: registers sw-app.js (a no-signal page that points to the planner),
+ * and RSApp.install(kind) for "Install" buttons (Android/desktop prompt, or
+ * the steps for iPhone and iPad).
+ */
+(function () {
+  "use strict";
+  const script = document.currentScript;
+  const base = new URL("../", script ? script.src : location.href).href; // the site folder
+  const rel = location.href.split("#")[0].slice(base.length);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+
+  const ss = { get: (k) => { try { return sessionStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
+  const q = new URLSearchParams(location.search).get("app");
+  if (q === "rider" || q === "map" || q === "plan") ss.set("rs.app", q);
+  // Opening the Studio home in a browser (not the installed app) shows the
+  // rider's tab bar for the rest of that browser tab, so the home works as
+  // a hub there too. Followers never open it, so their map stays as it is.
+  if (!standalone && /^studio\.html/.test(rel)) { ss.set("rs.app", "rider"); ss.set("rs.tabs", "1"); }
+  let kind = ss.get("rs.app");
+  if (!kind && standalone) {
+    // Opened from a home screen without our start address (older iPhones
+    // keep the page that was showing): the map page means a follower.
+    kind = /^(index\.html)?(\?|$)|^album\.html/.test(rel) ? "map" : /^plan\//.test(rel) ? "plan" : "rider";
+    ss.set("rs.app", kind);
+  }
+
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+    navigator.serviceWorker.register(base + "sw-app.js", { scope: base }).catch(() => {});
+  }
+
+  // ---------- install ----------
+  let prompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    prompt = e;
+    document.querySelectorAll("[data-rs-install]").forEach((b) => (b.hidden = false));
+  });
+  window.addEventListener("appinstalled", () => {
+    prompt = null;
+    document.querySelectorAll("[data-rs-install]").forEach((b) => (b.hidden = true));
+  });
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  function steps(which) {
+    const name = which === "map" ? "RideTracker" : which === "plan" ? "Ride planner" : "Ride Studio";
+    if (ios) return [`Tap <b>Share</b> <span aria-hidden="true">(the square with an arrow)</span>. In Safari it's in the toolbar; in Chrome it's next to the address.`, "Scroll down and tap <b>Add to Home Screen</b>.", `Keep the name <b>${name}</b> and tap <b>Add</b>.`];
+    return ["Open your browser's menu (⋮ or ⋯).", "Tap <b>Install app</b> or <b>Add to Home screen</b>.", `Confirm. <b>${name}</b> appears with your other apps.`];
+  }
+
+  function showSteps(which) {
+    let d = document.getElementById("rs-install");
+    if (!d) {
+      d = document.createElement("dialog");
+      d.id = "rs-install";
+      d.className = "rs-install";
+      document.body.appendChild(d);
+      d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-close]")) d.close(); });
+    }
+    if (which === "plan" && standalone) return showPlanFromApp(d);
+    const head = which === "map" ? "Keep this map on your home screen" : which === "plan" ? "The planner as its own app" : "Ride Studio on your home screen";
+    const lead = which === "map"
+      ? "One app with two tabs: the live map (where the ride is now) and the photo album."
+      : which === "plan"
+      ? "Opens straight to the planner, one tap from your home screen, and works with no signal. Save maps inside the planner app once it's installed" + (ios ? " (on iPhone, maps saved in Safari stay in Safari)." : ".")
+      : "One app with tabs for Studio, Map, Album, Plan, Workshop and Go (Base Camp is the gear on Studio). Sign in to Base Camp and download planner maps once inside the app" + (ios ? " (on iPhone, the app keeps its own sign-ins, separate from Safari)." : ".");
+    d.innerHTML = `<h2>${head}</h2><p>${lead}</p><ol>${steps(which).map((s) => `<li>${s}</li>`).join("")}</ol><p><button type="button" data-close>OK</button></p>`;
+    d.showModal ? d.showModal() : d.setAttribute("open", "");
+  }
+
+  // Inside the installed Ride Studio app there's no browser menu to install
+  // from, so: the planner's address to open in the browser, then add it there.
+  function showPlanFromApp(d) {
+    const url = base + "plan/?app=plan";
+    const browser = ios ? "Safari" : "Chrome (or your usual browser)";
+    d.innerHTML = `<h2>The planner as its own app</h2><p>Opens straight to the planner, one tap from your home screen, and works with no signal. Apps can't add apps, so this takes a quick trip to ${browser}:</p>
+      <ol><li><button type="button" data-copy-plan>Copy the planner's link</button> <span data-copy-msg></span></li><li>Open ${browser}, paste it in the address bar and go.</li>${steps("plan").map((s) => `<li>${s}</li>`).join("")}</ol>
+      <p style="overflow-wrap:anywhere;font-size:.85em;opacity:.8">${url}</p><p><button type="button" data-close>OK</button></p>`;
+    d.querySelector("[data-copy-plan]").addEventListener("click", async () => {
+      const m = d.querySelector("[data-copy-msg]");
+      try { await navigator.clipboard.writeText(url); m.textContent = "✓ Copied"; } catch (e) { m.textContent = "Copy the link below instead"; }
+    });
+    d.showModal ? d.showModal() : d.setAttribute("open", "");
+  }
+
+  async function install(which) {
+    if (which === "plan" && standalone) return showSteps("plan");
+    if (prompt) {
+      const p = prompt;
+      prompt = null;
+      await p.prompt();
+      await p.userChoice.catch(() => null);
+      return;
+    }
+    showSteps(which);
+  }
+
+  // ---------- tab bar (inside the installed rider app only) ----------
+  const ICONS = {
+    studio: '<path d="M4 11.5 12 5l8 6.5V20a1 1 0 0 1-1 1h-4.5v-5.5h-5V21H5a1 1 0 0 1-1-1z"/>',
+    map: '<path d="M12 21s-6.5-6.1-6.5-11a6.5 6.5 0 0 1 13 0c0 4.9-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/>',
+    plan: '<path d="M3 19 8.5 9l4 6 3-4L21 19z"/><path d="M3 21h18"/>',
+    go: '<path d="M4.5 11.2 19.5 4.5l-6.7 15-1.9-6.4z"/>',
+    workshop: '<path d="M5 18.5c3-1 3.5-5 7-6.5s4.5-4 7-6"/><circle cx="5" cy="18.5" r="1.8"/><circle cx="19" cy="6" r="1.8"/>',
+    camp: '<path d="M12 4 3 20h18z"/><path d="M12 4v16M9 20l3-6 3 6"/>',
+    album: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/>',
+  };
+  // Base Camp isn't a tab: it opens from the gear on the Studio tab (and
+  // counts as part of Studio here, with the setup guide).
+  const TABS = [
+    ["studio", "Studio", "studio.html", /^(studio|admin|setup)\.html/],
+    ["map", "Map", "./", /^(index\.html)?(\?|$)/],
+    ["album", "Album", "album.html", /^album\.html/],
+    ["plan", "Plan", "plan/", /^plan\//],
+    ["workshop", "Workshop", "routes.html", /^routes\.html/],
+    ["go", "Go", "go.html", /^go\.html/],
+  ];
+
+  // The followers' app (RideTracker): the live map and the photo album.
+  const FOLLOW_TABS = [
+    ["map", "Map", "./", /^(index\.html)?(\?|$)/],
+    ["album", "Photo album", "album.html", /^album\.html/],
+  ];
+
+  function tabBar(tabs, label) {
+    const nav = document.createElement("nav");
+    nav.className = "rs-tabs";
+    nav.setAttribute("aria-label", label);
+    nav.innerHTML = tabs.map(([k, label, href, re]) => {
+      const on = re.test(rel);
+      return `<a href="${base}${href}"${on ? ' aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg><span>${label}</span></a>`;
+    }).join("");
+    document.body.appendChild(nav);
+    document.documentElement.classList.add("rs-tabbed");
+    // On the map, the album tab opens the album of the ride being shown.
+    const album = nav.querySelector('a[href$="album.html"]');
+    if (album) album.addEventListener("click", (e) => {
+      const link = document.getElementById("album-link");
+      if (link && link.href && /album\.html/.test(link.href)) { e.preventDefault(); location.href = link.href; }
+    });
+  }
+
+  const css = document.createElement("style");
+  css.textContent = `
+    html.rs-tabbed { --rs-tabs-h: calc(56px + env(safe-area-inset-bottom, 0px)); }
+    html.rs-tabbed body { box-sizing: border-box; padding-bottom: var(--rs-tabs-h) !important; }
+    html.rs-tabbed, html.rs-tabbed body { overscroll-behavior: none; }
+    .rs-tabs { touch-action: none; transform: translateZ(0); -webkit-user-select: none; user-select: none; }
+    .rs-tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2147483000; display: flex; height: var(--rs-tabs-h); padding-bottom: env(safe-area-inset-bottom, 0px); box-sizing: border-box; background: #0e1714; border-top: 1px solid #22332c; font: 500 11px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    html.rs-tabbed .savebar { bottom: var(--rs-tabs-h) !important; padding-bottom: 10px !important; }
+    html.rs-tabbed .toast { bottom: calc(var(--rs-tabs-h) + 18px) !important; }
+    html.rs-tabbed .savebar:not([hidden]) ~ .toast { bottom: calc(var(--rs-tabs-h) + 84px) !important; }
+    .rs-tabs a { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: #a9b8b1; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+    .rs-tabs a[aria-current] { color: #ff6a2b; }
+    .rs-tabs svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+    .rs-tabs span { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+    dialog.rs-install { max-width: min(420px, calc(100vw - 32px)); border: 0; border-radius: 14px; padding: 20px 22px; background: #fff; color: #1c2226; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+    dialog.rs-install::backdrop { background: rgba(0,0,0,.45); }
+    dialog.rs-install h2 { margin: 0 0 6px; font-size: 1.15rem; font-weight: 700; color: inherit; }
+    dialog.rs-install p { color: inherit; }
+    dialog.rs-install ol { padding-left: 1.3em; margin: 10px 0; }
+    dialog.rs-install li { margin: 6px 0; }
+    dialog.rs-install button { font: inherit; font-weight: 700; padding: 9px 18px; border-radius: 9px; border: 0; background: #ff6a2b; color: #111; }
+    @media (prefers-color-scheme: dark) { dialog.rs-install { background: #1b2125; color: #e6e9e7; } }
+  `;
+  document.head.appendChild(css);
+
+  function ready() {
+    if ((standalone || ss.get("rs.tabs") === "1") && kind === "rider") tabBar(TABS, "Ride Studio");
+    if (standalone && kind === "map") tabBar(FOLLOW_TABS, "RideTracker");
+    // "Install" buttons: hidden inside an installed app.
+    document.querySelectorAll("[data-rs-install]").forEach((b) => {
+      b.hidden = b.dataset.rsInstall === "plan" ? kind === "plan" : standalone;
+      b.addEventListener("click", (e) => { e.preventDefault(); install(b.dataset.rsInstall || "rider"); });
+    });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ready);
+  else ready();
+
+  window.RSApp = { standalone, kind, install, ios };
+})();

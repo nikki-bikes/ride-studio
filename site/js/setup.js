@@ -1,0 +1,507 @@
+/**
+ * setup.js — the setup guide (setup.html).
+ *
+ * Works out this copy's GitHub name and site address from where the page is
+ * served, fills them into the instructions, builds the exact text to paste
+ * into Google, Cloudflare and GitHub, and checks every piece ("Check my
+ * setup"). What's typed is remembered in this browser (not the password).
+ */
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const KEY = "rideTrackerSetup.v1";
+  const FIELDS = ["device", "mapshare", "spot", "gkey", "worker", "folder", "gh-user", "gh-repo", "autosrc"];
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+  const remember = () => {
+    const out = {};
+    FIELDS.forEach((f) => ($(f) ? (out[f] = $(f).value.trim()) : null));
+    out.maps = mapsChoice();
+    try { localStorage.setItem(KEY, JSON.stringify(out)); } catch (e) { /* private window */ }
+  };
+
+  function toast(msg) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => (t.hidden = true), 2200);
+  }
+
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Copied");
+    } catch (e) {
+      // Older browsers: select the text so it can be copied by hand.
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); toast("Copied"); } catch (err) { toast("Select the text and copy it"); }
+      ta.remove();
+    }
+  }
+
+  // ---------- where is this copy? ----------
+
+  // Read on the template's own site (before someone has a copy), the feature
+  // list's links would open empty pages, so show them as plain names.
+  const ORIGINAL = /^profb-1111\.github\.io$/i.test(location.hostname) && /^\/ride-studio\//i.test(location.pathname);
+  if (ORIGINAL) {
+    document.querySelectorAll("#features a[href]:not([href^='http']):not([href^='#'])").forEach((a) => {
+      const b = document.createElement("b");
+      b.textContent = a.textContent;
+      a.replaceWith(b);
+    });
+    const p = document.querySelector("#features > p");
+    if (p) p.textContent = "What your copy will have once it's set up:";
+  }
+
+  function where() {
+    const host = location.hostname;
+    if (/\.github\.io$/i.test(host)) {
+      const user = host.split(".")[0];
+      const repo = location.pathname.split("/").filter(Boolean)[0] || "";
+      // The template's own site (where new riders read this guide) is not a copy.
+      const original = user.toLowerCase() === "profb-1111" && repo.toLowerCase() === "ride-studio";
+      if (!original) return { user, repo, own: true };
+    }
+    return { user: ($("gh-user").value || "").trim(), repo: ($("gh-repo").value || "").trim(), own: false };
+  }
+
+  const siteBase = (w) => (w.user && w.repo ? `https://${w.user}.github.io/${w.repo}/site/` : "");
+  const mapsChoice = () => document.querySelector('input[name="maps"]:checked')?.value || "free";
+
+  // "share.garmin.com/Name", a full link, or just "Name" → "Name"
+  function mapshareName(v) {
+    return String(v || "").trim().replace(/^https?:\/\//i, "").replace(/^share\.garmin\.com\//i, "").replace(/[/?#].*$/, "");
+  }
+  // SPOT (beta): the XML Feed ID, from the bare ID or a feed / share-page address.
+  function spotId(v) {
+    const t = String(v || "").trim();
+    return ((/(?:feed\/|glId=)([A-Za-z0-9]{20,40})/.exec(t) || [, t])[1] || "").replace(/[^A-Za-z0-9]/g, "");
+  }
+  const isSpot = () => ($("device")?.value || "garmin") === "spot";
+  const workerUrl = () => {
+    let v = ($("worker").value || "").trim().replace(/\/+$/, "");
+    if (v && !/^https?:\/\//i.test(v)) v = `https://${v}`;
+    return v;
+  };
+
+  function refresh() {
+    const w = where();
+    const base = siteBase(w);
+    $("where-ok").hidden = !w.own;
+    $("where-not").hidden = w.own;
+    [["site-url", ""], ["admin-url", "admin.html"], ["site-url2", ""], ["admin-url2", "admin.html"], ["admin-url3", "admin.html"], ["admin-url4", "admin.html"]].forEach(([id, page]) => {
+      const a = $(id);
+      if (!a) return;
+      a.href = base ? base + page : "#";
+      if (id === "site-url" || id === "admin-url") a.textContent = base ? base + page : "(after step 1)";
+    });
+    $("referrer").textContent = w.user ? `https://${w.user}.github.io/*` : "https://YOUR-GITHUB-NAME.github.io/*";
+    $("edit-link").href = w.user && w.repo ? `https://github.com/${w.user}/${w.repo}/edit/main/site/settings.js` : "#";
+
+    const google = mapsChoice() === "google";
+    document.body.classList.toggle("free-maps", !google);
+    $("v-gname").textContent = google ? "GOOGLE_MAPS_KEY" : "GOOGLE_DRIVE_KEY";
+    $("v-gnote").textContent = google ? "Google Maps (and photos)" : "Photos only. Leave out if you skipped step 3.";
+    const spot = isSpot();
+    document.querySelectorAll("[data-dev]").forEach((el) => (el.hidden = el.dataset.dev !== (spot ? "spot" : "garmin")));
+    $("v-mapshare").textContent = mapshareName($("mapshare").value) || "(fill in step 2)";
+    $("v-spot").textContent = spotId($("spot").value) || "(fill in step 2)";
+    $("v-gkey").textContent = ($("gkey").value || "").trim() || "(fill in step 3)";
+    // Recorded tracks by themselves (beta): Garmin Connect or Ride with GPS.
+    document.querySelectorAll("[data-src]").forEach((el) => (el.hidden = el.dataset.src !== $("autosrc").value));
+    // Ride with GPS: where its sign-in and notices go.
+    const wu = workerUrl();
+    $("v-rw-cb").textContent = wu ? `${wu}/rwgps/callback` : "(fill in your Worker address in step 4)";
+    $("v-rw-hook").textContent = wu ? `${wu}/rwgps/webhook` : "(fill in your Worker address in step 4)";
+    $("settings-out").textContent =
+      `// Your tracker's settings: the address of your Cloudflare Worker, and your\n` +
+      `// MapShare name (used for the "Garmin MapShare" backup link on your map).\n` +
+      `// The setup page (setup.html) writes this for you to paste in.\n` +
+      `window.TRACKER_SETTINGS = {\n  workerUrl: "${workerUrl().replace(/"/g, "")}",\n  mapshareId: "${spot ? "" : mapshareName($("mapshare").value).replace(/"/g, "")}",\n};\n`;
+    remember();
+  }
+
+  // ---------- checks ----------
+
+  function item(title) {
+    const li = document.createElement("li");
+    li.innerHTML = '<div class="t"></div><div class="fix"></div>';
+    li.querySelector(".t").textContent = `⏳ ${title}`;
+    $("checks").appendChild(li);
+    return {
+      ok(text) { li.className = "ok"; li.querySelector(".t").textContent = `✓ ${title}`; li.querySelector(".fix").textContent = text || ""; },
+      bad(text) { li.className = "bad"; li.querySelector(".t").textContent = `✗ ${title}`; li.querySelector(".fix").textContent = text; },
+      warn(text) { li.className = "warn"; li.querySelector(".t").textContent = `! ${title}`; li.querySelector(".fix").textContent = text; },
+    };
+  }
+
+  async function getJson(url, opts) {
+    const res = await fetch(url, { cache: "no-store", ...opts });
+    let body = null;
+    try { body = await res.json(); } catch (e) { /* not JSON */ }
+    return { status: res.status, ok: res.ok, body };
+  }
+
+  // Does Google Maps load with this key on this page? Google reports a bad
+  // key through window.gm_authFailure.
+  function testGoogleMaps(key) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (r) => { if (!done) { done = true; resolve(r); } };
+      window.gm_authFailure = () => finish({ ok: false });
+      window.__setupMapsCb = () => {
+        try {
+          const div = document.createElement("div");
+          div.style.cssText = "width:10px;height:10px;position:absolute;left:-99px";
+          document.body.appendChild(div);
+          new google.maps.Map(div, { center: { lat: 0, lng: 0 }, zoom: 2 });
+          setTimeout(() => finish({ ok: true }), 4000); // auth failures arrive within a few seconds
+        } catch (e) { finish({ ok: false }); }
+      };
+      const s = document.createElement("script");
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&callback=__setupMapsCb&loading=async`;
+      s.onerror = () => finish({ ok: false, network: true });
+      document.head.appendChild(s);
+      setTimeout(() => finish({ ok: false, timeout: true }), 15000);
+    });
+  }
+
+  async function runChecks() {
+    $("checks").textContent = "";
+    $("all-done").hidden = true;
+    const w = where();
+    let allGood = true;
+    const fail = () => (allGood = false);
+
+    // 1. Website
+    const c1 = item("Your website is on");
+    if (w.own) c1.ok(`Your map: ${siteBase(w)}`);
+    else { c1.warn("Open this page on your own copy (step 1) for the full check."); fail(); }
+
+    // 5. settings.js on this site
+    const c5 = item("Website is connected to your Worker (step 5)");
+    let worker = "";
+    try {
+      const txt = await (await fetch(`settings.js?t=${Date.now()}`, { cache: "no-store" })).text();
+      worker = (/workerUrl:\s*"([^"]*)"/.exec(txt) || [])[1] || "";
+      if (!worker) { c5.bad("settings.js is still empty. Do step 5: copy the settings file, open settings.js on GitHub, paste, and commit. Then wait a minute and check again."); fail(); }
+      else if (workerUrl() && worker.replace(/\/+$/, "") !== workerUrl()) { c5.warn(`settings.js has ${worker}, but step 4 says ${workerUrl()}. If you just committed, wait a minute; otherwise redo step 5.`); fail(); }
+      else c5.ok(worker);
+    } catch (e) { c5.bad("Couldn't read settings.js on your site."); fail(); }
+    worker = (worker || workerUrl()).replace(/\/+$/, "");
+
+    // 4. Worker
+    const c4 = item("Your Cloudflare Worker answers (step 4)");
+    let cfg = null;
+    if (!worker) { c4.bad("No Worker address yet. Paste it at the end of step 4."); fail(); }
+    else {
+      try {
+        const r = await getJson(`${worker}/config`);
+        if (r.ok && r.body && "storage" in r.body) { cfg = r.body; c4.ok(); }
+        else if (r.ok) { c4.bad("The Worker answers, but it's still the 'Hello World' code. Do step 4.3: Edit code → paste the Worker code → Deploy."); fail(); }
+        else { c4.bad(`The Worker answered with an error (${r.status}). Paste the Worker code again and Deploy (step 4.3).`); fail(); }
+      } catch (e) { c4.bad("Can't reach the Worker. Check the address in step 4 (it ends in .workers.dev) and that you clicked Deploy."); fail(); }
+    }
+
+    if (cfg) {
+      const cs = item("Storage is connected (step 4.5)");
+      if (cfg.storage) cs.ok(); else { cs.bad("Worker → Bindings → Add binding → KV namespace. Name it exactly RIDES and pick your 'rides' storage. Then Deploy."); fail(); }
+
+      const cp = item("Admin password is set (step 4.6)");
+      if (cfg.adminPassword) cp.ok(); else { cp.bad("Worker → Settings → Runtime variables and secrets → + Add Variable → type Secret, name ADMIN_PASSWORD, value: your password. Then Deploy."); fail(); }
+
+      // Tracking device: SPOT (beta) if SPOT_FEED_ID is set, else Garmin
+      if (cfg.device === "spot") {
+        const cg = item("SPOT XML Feed answers (step 2, beta)");
+        try {
+          const r = await getJson(`${worker}/spot-check`);
+          const b = r.body || {};
+          if (b.ok && b.points) cg.ok(`SPOT feed found. Latest message: ${b.last ? new Date(b.last).toLocaleString() : "?"}. (Beta: tell us how it goes.)`);
+          else if (b.ok) cg.warn("SPOT feed found, but it has no messages from the last 7 days. Turn on tracking on your SPOT for a while (or send an OK message) and check again.");
+          else if (b.problem === "password") { cg.bad("Your SPOT feed is private. Add its password in Cloudflare as a Secret named SPOT_FEED_PASSWORD (step 4) and Deploy."); fail(); }
+          else if (b.problem === "unreachable") cg.warn("Couldn't reach SPOT just now. SPOT allows a check every few minutes; try again shortly.");
+          else { cg.bad(`SPOT doesn't know that feed${b.detail ? ` ("${b.detail}")` : ""}. Copy the XML Feed ID again (step 2), fix SPOT_FEED_ID in Cloudflare and Deploy.`); fail(); }
+        } catch (e) { cg.bad("Couldn't ask SPOT through your Worker. Try again in a few minutes."); fail(); }
+        if (cfg.mapshareSet) cg.warn("MAPSHARE_ID is also set; SPOT_FEED_ID wins. Delete MAPSHARE_ID in Cloudflare if you track with SPOT.");
+      } else {
+        const cg = item("Garmin MapShare answers (step 2)");
+        const msName = cfg.mapshareId || mapshareName($("mapshare").value) || "your MapShare"; // a private tracker doesn't show it
+        if (!cfg.mapshareId && !cfg.mapshareSet) { cg.bad(isSpot() ? "SPOT_FEED_ID isn't set in Cloudflare (step 4.6)." : "MAPSHARE_ID isn't set in Cloudflare (step 4.6)."); fail(); }
+        else {
+          try {
+            const r = await getJson(`${worker}/mapshare-check`);
+            const b = r.body || {};
+            if (b.ok && b.points) cg.ok(`MapShare "${msName}" found. Latest position: ${b.last ? new Date(b.last).toLocaleString() : "?"}.`);
+            else if (b.ok) cg.warn(`MapShare "${msName}" found, but it has no positions yet. Turn on tracking on your device for a few minutes and check again.`);
+            else if (b.problem === "password") { cg.bad("Your MapShare has a password. Either turn it off on explore.garmin.com (Social → MapShare), or add the same password in Cloudflare (Worker → Settings → Runtime variables and secrets → + Add Variable, type Secret) named MAPSHARE_PASSWORD and Deploy."); fail(); }
+            else { cg.bad(`Garmin doesn't know "${msName}". Check the MapShare name (the part after share.garmin.com/) and that MapShare is On. Fix MAPSHARE_ID in Cloudflare and Deploy.`); fail(); }
+          } catch (e) { cg.bad("Couldn't ask Garmin through your Worker. Try again in a minute."); fail(); }
+        }
+      }
+
+      // Maps
+      const cm = item(cfg.googleMapsKey ? "Google Maps works on your site (step 3)" : "Map: free map (OpenStreetMap)");
+      if (!cfg.googleMapsKey) cm.ok("No Google Maps key is set, so your tracker uses the free map.");
+      else if (!w.own) cm.warn("Open this page on your own copy to test the Google Maps key (Google only allows it on your site).");
+      else {
+        const r = await testGoogleMaps(cfg.googleMapsKey);
+        if (r.ok) cm.ok();
+        else { cm.bad(`Google refused the key on this site. In Google Cloud → Credentials → your key: Websites must include https://${w.user}.github.io/* ; API restrictions must include Maps JavaScript API; Maps JavaScript API must be enabled; and a billing account must be linked. Changes can take 5 minutes.`); fail(); }
+      }
+
+      // Photos: a Google Drive folder (needs the Google key) or an iCloud Shared Album (beta, no key)
+      const key = cfg.googleDriveKey || cfg.googleMapsKey;
+      const link = $("folder").value;
+      const folder = (/folders\/([A-Za-z0-9_-]{10,})/.exec(link) || /[?&]id=([A-Za-z0-9_-]{10,})/.exec(link) || [])[1];
+      const album = (/photos\.icloud\.com\/shared\/album\/([A-Za-z0-9_-]{6,80})/i.exec(link) || /icloud\.com\/sharedalbum\/(?:[a-z-]+\/)?#([A-Za-z0-9]{6,40})/i.exec(link) || [])[1];
+      if (album) {
+        const ci = item("Photos from an iCloud Shared Album (step 7, beta)");
+        try {
+          const b = (await getJson(`${worker}/icloud-check/${album}`)).body || {};
+          if (b.ok) ci.ok(`Album${b.name ? ` "${b.name}"` : ""} found: ${b.count} photo${b.count === 1 ? "" : "s"} and videos. (Beta: Google Drive is preferred and tested.)`);
+          else if (b.problem === "not-public") { ci.bad("This album isn't open to anyone with the link: in Photos, the album → ⋯ → Manage Shared Album → Sharing Options → Anyone with the link (or Public Website on older versions)."); fail(); }
+          else if (b.problem === "unreachable") ci.warn("Couldn't reach iCloud just now. Try again in a minute.");
+          else if (b.problem) { ci.bad("iCloud doesn't know that album. Copy its link again (step 7)."); fail(); }
+          else ci.warn("Your Worker doesn't know iCloud albums yet: paste the new worker.js into Cloudflare and Deploy (step 4.3).");
+        } catch (e) { ci.warn("Couldn't ask iCloud through your Worker. Try again in a minute."); }
+      }
+      const cd = item(album ? "Google Drive photos (optional with iCloud)" : "Photos from Google Drive (steps 3 and 7)");
+      if (!key) {
+        if (album) cd.ok("Not needed: your photos come from iCloud.");
+        else cd.warn("No Google key set, so Google Drive photos are off. Fine if you don't want photos, or if you'll use an iCloud Shared Album (step 7). For Drive: do step 3 and add the key in step 4.6.");
+      }
+      else if (!folder) cd.ok(album ? "Google key is set too: you can also use Drive folders." : "Google key is set. Paste a Drive folder (or iCloud album) link above to test photos (optional).");
+      else {
+        try {
+          const q = new URLSearchParams({ q: `'${folder}' in parents and trashed = false`, fields: "files(id)", pageSize: "50", key });
+          const r = await getJson(`https://www.googleapis.com/drive/v3/files?${q}`);
+          if (r.ok) {
+            const n = (r.body.files || []).length;
+            cd.ok(n ? `Folder works (${n}${n === 50 ? "+" : ""} files found).` : "Folder works but is empty, or isn't shared. Share → General access: Anyone with the link.");
+          } else if (r.status === 403) { cd.bad(`Google refused the key for Drive. In Google Cloud: enable Google Drive API; the key's Websites must include https://${w.user || "YOUR-GITHUB-NAME"}.github.io/* ; and its API restrictions must include Google Drive API.`); fail(); }
+          else if (r.status === 404) { cd.bad("That folder wasn't found. In Drive: Share → General access: Anyone with the link → Copy link, and paste it again."); fail(); }
+          else { cd.bad(`Google answered ${r.status}. Check the folder link and the key.`); fail(); }
+        } catch (e) { cd.bad("Couldn't reach Google Drive."); fail(); }
+      }
+
+      // Password (only if typed)
+      const pw = $("pw").value;
+      const ca = item("Base Camp sign-in");
+      if (!pw) ca.warn("Type your admin password above to test it (optional).");
+      else {
+        try {
+          const r = await getJson(`${worker}/admin/check`, { headers: { Authorization: `Bearer ${pw}` } });
+          if (r.ok) ca.ok("Password accepted.");
+          else if (r.status === 401) { ca.bad("Wrong password. It must match ADMIN_PASSWORD in Cloudflare exactly (capitals count)."); fail(); }
+          else { ca.bad(`The Worker answered ${r.status}.`); fail(); }
+        } catch (e) { ca.bad("Couldn't reach the Worker."); fail(); }
+      }
+      // Recorded tracks by themselves (beta, optional): only shown once being set up.
+      let auto = null;
+      if ((cfg.garminConnect || cfg.rwgps === "ready") && pw) {
+        try { const r = await getJson(`${worker}/admin/autotrack`, { headers: { Authorization: `Bearer ${pw}` } }); if (r.ok) auto = r.body; } catch (e) { /* below */ }
+      }
+      if (cfg.garminConnect) {
+        const gi = item("Garmin Connect (optional, beta)");
+        const g = auto?.garmin;
+        if (pw && g) {
+          let err = g.error;
+          if (!g.checked && !err) {
+            try { const r = await getJson(`${worker}/admin/autotrack/garmin/check`, { method: "POST", headers: { Authorization: `Bearer ${pw}` } }); err = r.ok ? r.body?.garmin?.error : r.body?.error || `check failed (${r.status})`; } catch (e) { err = e.message; }
+          }
+          if (err) gi.bad(err); else gi.ok("Key works. Finished rides are added by themselves.");
+        } else gi.ok("Key is set." + (pw ? "" : " (Type your admin password above to test it.)"));
+      }
+      if (cfg.rwgps === "partial") {
+        item("Ride with GPS (optional, beta)").warn(`Almost: add ${(cfg.rwgpsMissing || []).join(", ")} to the Worker (see "Recorded tracks by themselves" below), then Deploy.`);
+      } else if (cfg.rwgps === "ready") {
+        const cr = item("Ride with GPS (optional, beta)");
+        const st = auto?.rwgps;
+        if (st?.connected) cr.ok(`Connected${st.name ? ` as ${st.name}` : ""}. Finished rides are added by themselves.`);
+        else cr.warn("Settings are in. Last step: Base Camp → a ride → Recorded tracks → Connect Ride with GPS." + (pw ? "" : " (Type your admin password above to see whether it's connected.)"));
+      }
+    } else allGood = false;
+
+    $("all-done").hidden = !allGood;
+    if (allGood) $("s7").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // ---------- "Ask an AI" ----------
+
+  const STEP_NAMES = {
+    2: "My tracking device: Garmin MapShare (turning MapShare on and public, finding my MapShare name) or SPOT (creating a public XML Feed and copying its Feed ID)",
+    3: "Google Cloud: making a project and an API key, enabling APIs, restricting the key to my website",
+    4: "Cloudflare: creating a Worker, pasting code, making a KV namespace, adding a binding called RIDES, and adding variables and a secret",
+    5: "GitHub: editing the file site/settings.js in my repository and committing the change",
+    6: "Running the setup checks",
+    8: "Recorded tracks by themselves (optional): either a Garmin Connect Personal API key (connect.garmin.com/app/settings/personalApiToken) added to my Cloudflare Worker as the secret GARMIN_CONNECT_KEY, or Ride with GPS (a Ride with GPS API client with a redirect URI and webhook URL; RWGPS_API_KEY, RWGPS_CLIENT_ID as text and RWGPS_CLIENT_SECRET, RWGPS_API_SECRET as secrets; then Connect on Base Camp)",
+  };
+
+  function aiPrompt(step) {
+    const checks = [...document.querySelectorAll("#checks li")].map((li) => li.innerText.replace(/\n+/g, " — ")).join("\n");
+    return `I'm setting up a personal bike-ride tracking website from a template, and I'm not very technical. Please guide me one click at a time.
+
+The setup uses: a GitHub repository with GitHub Pages turned on (the website), a Cloudflare Worker with a Workers KV namespace (the backend), ${isSpot() ? "a SPOT satellite tracker's XML Feed (my GPS positions)" : "Garmin MapShare (my GPS positions)"}, ${mapsChoice() === "google" ? "a Google Cloud API key for Google Maps and Google Drive" : "a free OpenStreetMap map, and a Google Cloud API key for Google Drive photos"}.
+
+I'm on this step: ${STEP_NAMES[step] || "setup"}.
+${checks ? `\nThe setup page's checks say:\n${checks}\n` : ""}
+I'll attach a screenshot of what I see. What exactly should I click or type next? (Don't ask me for passwords or keys; I'll type those myself.)`;
+  }
+
+  // ---------- change a service (setup.html#change) ----------
+  // For a tracker that's already running: show what it uses now (from the
+  // Worker's /config) and only the steps to switch one part.
+
+  const CF = "Cloudflare → your Worker → <b>Settings</b> → <b>Variables and Secrets</b>";
+  const v = (name, type) => `<code>${name}</code>${type ? ` (${type})` : ""}`;
+  let chCfg = null;
+
+  function enterChange() {
+    document.body.classList.add("change-mode");
+    $("change").hidden = false;
+    document.querySelector(".intro h1").textContent = "Change a service";
+    const w = workerUrl();
+    $("ch-ask").hidden = !!w;
+    if (w) chLoad(w);
+    else $("ch-msg").textContent = "Type your Worker address (it's in your site's settings.js, or on Cloudflare's Workers page).";
+  }
+  function exitChange(target) {
+    document.body.classList.remove("change-mode");
+    $("change").hidden = true;
+    document.querySelector(".intro h1").textContent = "Set up Ride Studio";
+    history.replaceState(null, "", location.pathname + location.search + (target || ""));
+    if (target) $(target.slice(1))?.scrollIntoView({ behavior: "smooth" });
+  }
+
+  async function chLoad(w) {
+    $("ch-msg").className = "hint";
+    $("ch-msg").textContent = "Reading your setup…";
+    try {
+      const r = await getJson(`${w}/config`);
+      if (!r.ok || !r.body) throw new Error();
+      chCfg = r.body;
+    } catch (e) {
+      $("ch-msg").className = "hint bad";
+      $("ch-msg").textContent = "Couldn't reach that Worker. Check the address (it ends in .workers.dev).";
+      $("ch-ask").hidden = false;
+      return;
+    }
+    const c = chCfg;
+    $("ch-msg").textContent = "";
+    $("ch-now").hidden = false;
+    $("ch-dev").textContent = c.device === "spot" ? "SPOT (beta)" : `Garmin MapShare${c.mapshareId ? ` (${c.mapshareId})` : c.mapshareSet ? "" : ": not set"}`;
+    $("ch-map").textContent = c.googleMapsKey ? "Google Maps" : "Free map";
+    $("ch-ph").textContent = `Chosen per ride in Base Camp${c.googleMapsKey || c.googleDriveKey ? " (Google key set, so Drive works)" : " (no Google key: iCloud only)"}`;
+    const at = [c.garminConnect && "Garmin Connect", c.rwgps === "ready" && "Ride with GPS", c.rwgps === "partial" && "Ride with GPS (half set up)"].filter(Boolean);
+    $("ch-at").textContent = at.length ? at.join(" and ") : "Off";
+    chRecipe();
+  }
+
+  function chRecipe() {
+    const c = chCfg || {};
+    const out = [];
+    const dev = $("ch-dev-to").value, map = $("ch-map-to").value, ph = $("ch-ph-to").value, at = $("ch-at-to").value;
+    if (dev === "spot") out.push(`<h3>Tracking device → SPOT</h3><ol>
+      <li>In your SPOT account: <b>Settings &amp; Billing</b> → <b>XML Feed</b> → create a feed (public, all message types) and copy its Feed ID. <a href="#s2" data-go="s2" data-device="spot">Details in step 2</a>.</li>
+      <li>${CF}: add ${v("SPOT_FEED_ID", "Text")}; if the feed has a password, ${v("SPOT_FEED_PASSWORD", "Secret")}. <span class="remove">Delete</span> ${v("MAPSHARE_ID")} and ${v("MAPSHARE_PASSWORD")} if they're there.</li>
+      <li>Same Worker → <b>Settings</b> → <b>Trigger events</b> → <b>+ Add</b> → <b>Cron Triggers</b> → hourly (SPOT only keeps 7 days).</li>
+      <li><b>Deploy</b>.</li>
+      <li>Optional: redo <a href="#s5" data-go="s5" data-device="spot">step 5</a> so your map stops showing a Garmin MapShare backup link.</li></ol>
+      <p class="hint">Switch between rides, not during one: a ride's live track comes from the device that's set up while it runs.</p>`);
+    if (dev === "garmin") out.push(`<h3>Tracking device → Garmin inReach</h3><ol>
+      <li>Turn MapShare on at explore.garmin.com (no MapShare password) and note your MapShare name. <a href="#s2" data-go="s2" data-device="garmin">Details in step 2</a>.</li>
+      <li>${CF}: add ${v("MAPSHARE_ID", "Text")}. <span class="remove">Delete</span> ${v("SPOT_FEED_ID")} and ${v("SPOT_FEED_PASSWORD")} (while a SPOT feed is set, the Worker follows the SPOT).</li>
+      <li><b>Deploy</b>. The hourly Cron Trigger can stay: it also checks for recorded tracks.</li>
+      <li>Redo <a href="#s5" data-go="s5" data-device="garmin">step 5</a> so your map shows the Garmin MapShare backup link.</li></ol>
+      <p class="hint">Switch between rides, not during one.</p>`);
+    if (map === "google") out.push(`<h3>Map → Google Maps</h3><ol>
+      <li>Make a Google Cloud key for Google Maps (Google asks for a card). <a href="#s3" data-go="s3" data-maps="google">Step 3, Google option</a> lists the APIs to turn on and the website restriction.</li>
+      <li>${CF}: add ${v("GOOGLE_MAPS_KEY", "Text")}. It also reads Drive photos, so ${v("GOOGLE_DRIVE_KEY")} can be deleted if you only made one key.</li>
+      <li><b>Deploy</b>. Your map switches to Google the next time it's opened.</li></ol>`);
+    if (map === "free") out.push(`<h3>Map → free map</h3><ol>
+      <li>${CF}: <span class="remove">delete</span> ${v("GOOGLE_MAPS_KEY")}.${c.googleMapsKey ? ` If your photos come from Google Drive, first add ${v("GOOGLE_DRIVE_KEY", "Text")} with the same key, so Drive photos keep working.` : ""}</li>
+      <li><b>Deploy</b>. Optional: in Google Cloud you can turn off the Maps APIs, or keep them for later.</li></ol>`);
+    if (ph === "drive") out.push(`<h3>Photos → Google Drive folder</h3><ol>
+      ${c.googleMapsKey || c.googleDriveKey ? "" : `<li>Make a Google key for Drive (no card needed): <a href="#s3" data-go="s3" data-maps="free">step 3</a>. Then ${CF}: add ${v("GOOGLE_DRIVE_KEY", "Text")} and <b>Deploy</b>.</li>`}
+      <li>Make a Google Drive folder shared with <b>Anyone with the link</b> (<a href="#s7" data-go="s7">step 7</a>).</li>
+      <li>Base Camp → the ride → <b>Photo folder</b>: paste the folder's link, <b>Save</b>. Each ride can have its own.</li></ol>`);
+    if (ph === "icloud") out.push(`<h3>Photos → iCloud Shared Album (beta)</h3><ol>
+      <li>In Photos: the album → <b>⋯</b> → <b>Manage Shared Album</b> → <b>Sharing Options</b> → <b>Anyone with the link</b> → <b>Copy Album Link</b> (older iPhones: People → Public Website). <a href="#s7" data-go="s7">Details in step 7</a>.</li>
+      <li>Base Camp → the ride → <b>Photo folder</b>: paste the album link, <b>Save</b>. Nothing to change in Cloudflare.</li></ol>`);
+    const rw = c.rwgps && c.rwgps !== "off";
+    if (at === "garmin") out.push(`<h3>Recorded tracks → Garmin Connect</h3><ol>
+      <li>Garmin Connect (on a computer) → Settings → <b>Personal API</b> → <b>Create Key</b>; copy it. <a href="#autotrack" data-go="autotrack" data-autosrc="garmin">Details</a>.</li>
+      <li>${CF}: add ${v("GARMIN_CONNECT_KEY", "Secret")}.${rw ? ` To stop Ride with GPS: Base Camp → a ride → <b>Disconnect Ride with GPS</b>, then <span class="remove">delete</span> ${v("RWGPS_API_KEY")}, ${v("RWGPS_CLIENT_ID")}, ${v("RWGPS_CLIENT_SECRET")}, ${v("RWGPS_API_SECRET")}. (Keeping both is fine too: the same ride just arrives twice and replaces itself.)` : ""}</li>
+      <li><b>Deploy</b>, then open Base Camp: it checks Garmin and adds rides from the last 30 days.</li></ol>`);
+    if (at === "rwgps") out.push(`<h3>Recorded tracks → Ride with GPS</h3><ol>
+      <li>Ride with GPS account, Garmin Connect → Connected Apps → Ride with GPS, and your own API client: <a href="#autotrack" data-go="autotrack" data-autosrc="rwgps">the Ride with GPS steps</a> (four values into Cloudflare).</li>
+      ${c.garminConnect ? `<li>${CF}: <span class="remove">delete</span> ${v("GARMIN_CONNECT_KEY")} (or keep it; the same ride just arrives twice and replaces itself).</li>` : ""}
+      <li><b>Deploy</b>, then Base Camp → a ride → <b>Connect Ride with GPS</b>.</li></ol>`);
+    if (at === "off") out.push(`<h3>Recorded tracks → off</h3><ol>
+      ${rw ? `<li>Base Camp → a ride → <b>Disconnect Ride with GPS</b>.</li>` : ""}
+      <li>${CF}: <span class="remove">delete</span> ${[c.garminConnect && v("GARMIN_CONNECT_KEY"), rw && `${v("RWGPS_API_KEY")}, ${v("RWGPS_CLIENT_ID")}, ${v("RWGPS_CLIENT_SECRET")}, ${v("RWGPS_API_SECRET")}`].filter(Boolean).join(", ") || "nothing: it's already off"}, then <b>Deploy</b>. Tracks already added stay.</li></ol>`);
+    const box = $("ch-recipe");
+    box.innerHTML = out.length ? out.join("") + `<p><button id="ch-check" type="button" class="primary">Check everything</button> <span class="hint">runs the setup checks on your tracker (step 6)</span></p>` : (chCfg ? `<p class="hint">Pick what to change in the right-hand column.</p>` : "");
+  }
+
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-go]");
+    if (a) {
+      e.preventDefault();
+      if (a.dataset.device) { $("device").value = a.dataset.device; }
+      if (a.dataset.autosrc) { $("autosrc").value = a.dataset.autosrc; }
+      if (a.dataset.maps) { const r = document.querySelector(`input[name="maps"][value="${a.dataset.maps}"]`); if (r) r.checked = true; }
+      refresh();
+      exitChange(`#${a.dataset.go}`);
+      return;
+    }
+    if (e.target.id === "ch-check") { exitChange("#s6"); $("run-check")?.click(); }
+    if (e.target.id === "ch-exit") { e.preventDefault(); exitChange(""); }
+    if (e.target.id === "ch-load") {
+      $("worker").value = $("ch-worker").value.trim();
+      refresh();
+      chLoad(workerUrl());
+    }
+  });
+  ["ch-dev-to", "ch-map-to", "ch-ph-to", "ch-at-to"].forEach((id) => document.addEventListener("change", (e) => { if (e.target.id === id) chRecipe(); }));
+  window.addEventListener("hashchange", () => { if (location.hash === "#change") enterChange(); });
+
+  // ---------- start ----------
+
+  document.addEventListener("DOMContentLoaded", () => {
+    FIELDS.forEach((f) => { if ($(f) && saved[f]) $(f).value = saved[f]; });
+    // SPOT riders have no Garmin Connect: start them on Ride with GPS.
+    if (!saved.autosrc && saved.device === "spot") $("autosrc").value = "rwgps";
+    if (saved.maps) { const r = document.querySelector(`input[name="maps"][value="${saved.maps}"]`); if (r) r.checked = true; }
+    if (!saved.worker && window.TRACKER_SETTINGS?.workerUrl) $("worker").value = window.TRACKER_SETTINGS.workerUrl;
+    // From Base Camp's "Change a service" link on another site: ?worker=…
+    const qw = new URLSearchParams(location.search).get("worker");
+    if (qw) $("worker").value = qw;
+    FIELDS.forEach((f) => { $(f)?.addEventListener("input", refresh); $(f)?.addEventListener("change", refresh); });
+    document.querySelectorAll('input[name="maps"]').forEach((r) => r.addEventListener("change", refresh));
+    document.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.copy) copy(b.dataset.copy);
+      else if (b.dataset.copyFrom) copy($(b.dataset.copyFrom).textContent.trim() + (b.dataset.copyFrom === "settings-out" ? "\n" : ""));
+      else if (b.classList.contains("ai")) copy(aiPrompt(b.dataset.step)).then(() => toast("Copied: paste it into Claude or ChatGPT with a screenshot"));
+    });
+    $("copy-worker").addEventListener("click", async () => {
+      try {
+        const code = await (await fetch(`../worker/worker.js?t=${Date.now()}`, { cache: "no-store" })).text();
+        if (!/export default/.test(code)) throw new Error("not the Worker");
+        await copy(code);
+        $("worker-size").textContent = `(${code.split("\n").length.toLocaleString()} lines copied)`;
+      } catch (e) {
+        toast("Couldn't load the Worker code. Open this page on your own copy (step 1).");
+      }
+    });
+    $("run-check").addEventListener("click", () => runChecks());
+    refresh();
+    if (location.hash === "#change") enterChange();
+  });
+})();
