@@ -1,21 +1,30 @@
 /**
- * setup.js — the setup guide (setup.html).
+ * setup.js — the setup guide's pages (site/guide/*.html).
  *
  * Works out this copy's GitHub name and site address from where the page is
  * served, fills them into the instructions, builds the exact text to paste
  * into Google, Cloudflare and GitHub, and checks every piece ("Check my
- * setup"). What's typed is remembered in this browser (not the password).
+ * setup"). The guide is split into pages, so what's typed on one (say, the
+ * MapShare name in step 2) is remembered in this browser and used on the
+ * others (the Cloudflare table in step 4). Never the password.
  */
 (function () {
   const $ = (id) => document.getElementById(id);
+  const SITE = new URL("../", document.currentScript ? document.currentScript.src : location.href).href; // the site/ folder
+  const PAGE = (location.pathname.split("/").pop() || "index.html").toLowerCase();
+  // Old one-page guide sections → their pages now.
+  const PAGE_OF = { s1: "copy.html", s2: "device.html", s3: "map.html", s4: "worker.html", s5: "connect.html", s6: "check.html", s7: "first-ride.html", autotrack: "recorded-tracks.html" };
   const KEY = "rideTrackerSetup.v1";
   const FIELDS = ["device", "mapshare", "spot", "gkey", "worker", "folder", "gh-user", "gh-repo", "autosrc"];
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+  // A field's value: from this page if it's here, else as typed on another page.
+  const val = (f) => ($(f) ? $(f).value : saved[f] || "");
   const remember = () => {
-    const out = {};
+    const out = { ...saved };
     FIELDS.forEach((f) => ($(f) ? (out[f] = $(f).value.trim()) : null));
     out.maps = mapsChoice();
+    saved = out;
     try { localStorage.setItem(KEY, JSON.stringify(out)); } catch (e) { /* private window */ }
   };
 
@@ -48,13 +57,13 @@
   // list's links would open empty pages, so show them as plain names.
   const ORIGINAL = /^profb-1111\.github\.io$/i.test(location.hostname) && /^\/ride-studio\//i.test(location.pathname);
   if (ORIGINAL) {
-    document.querySelectorAll("#features a[href]:not([href^='http']):not([href^='#'])").forEach((a) => {
+    document.querySelectorAll("#features a.own").forEach((a) => {
       const b = document.createElement("b");
       b.textContent = a.textContent;
       a.replaceWith(b);
     });
     const p = document.querySelector("#features > p");
-    if (p) p.textContent = "What your copy will have once it's set up:";
+    if (p) p.textContent = "What your copy will have once it's set up.";
   }
 
   function where() {
@@ -66,11 +75,11 @@
       const original = user.toLowerCase() === "profb-1111" && repo.toLowerCase() === "ride-studio";
       if (!original) return { user, repo, own: true };
     }
-    return { user: ($("gh-user").value || "").trim(), repo: ($("gh-repo").value || "").trim(), own: false };
+    return { user: val("gh-user").trim(), repo: val("gh-repo").trim(), own: false };
   }
 
   const siteBase = (w) => (w.user && w.repo ? `https://${w.user}.github.io/${w.repo}/site/` : "");
-  const mapsChoice = () => document.querySelector('input[name="maps"]:checked')?.value || "free";
+  const mapsChoice = () => document.querySelector('input[name="maps"]:checked')?.value || saved.maps || "free";
 
   // "share.garmin.com/Name", a full link, or just "Name" → "Name"
   function mapshareName(v) {
@@ -81,9 +90,9 @@
     const t = String(v || "").trim();
     return ((/(?:feed\/|glId=)([A-Za-z0-9]{20,40})/.exec(t) || [, t])[1] || "").replace(/[^A-Za-z0-9]/g, "");
   }
-  const isSpot = () => ($("device")?.value || "garmin") === "spot";
+  const isSpot = () => (val("device") || "garmin") === "spot";
   const workerUrl = () => {
-    let v = ($("worker").value || "").trim().replace(/\/+$/, "");
+    let v = val("worker").trim().replace(/\/+$/, "");
     if (v && !/^https?:\/\//i.test(v)) v = `https://${v}`;
     return v;
   };
@@ -91,52 +100,172 @@
   function refresh() {
     const w = where();
     const base = siteBase(w);
-    $("where-ok").hidden = !w.own;
-    $("where-not").hidden = w.own;
-    [["site-url", ""], ["admin-url", "admin.html"], ["site-url2", ""], ["admin-url2", "admin.html"], ["admin-url3", "admin.html"], ["admin-url4", "admin.html"]].forEach(([id, page]) => {
+    const set = (id, fn) => { const el = $(id); if (el) fn(el); };
+    set("where-ok", (el) => (el.hidden = !w.own));
+    set("where-not", (el) => (el.hidden = w.own));
+    [["site-url", ""], ["studio-url", "studio.html"], ["site-url2", ""], ["studio-url2", "studio.html"], ["admin-url3", "admin.html"], ["admin-url4", "studio.html"]].forEach(([id, page]) => {
       const a = $(id);
       if (!a) return;
       a.href = base ? base + page : "#";
-      if (id === "site-url" || id === "admin-url") a.textContent = base ? base + page : "(after step 1)";
+      if (id === "site-url" || id === "studio-url") a.textContent = base ? base + page : "(after step 1)";
     });
-    $("referrer").textContent = w.user ? `https://${w.user}.github.io/*` : "https://YOUR-GITHUB-NAME.github.io/*";
-    $("edit-link").href = w.user && w.repo ? `https://github.com/${w.user}/${w.repo}/edit/main/site/settings.js` : "#";
+    set("referrer", (el) => (el.textContent = w.user ? `https://${w.user}.github.io/*` : "https://YOUR-GITHUB-NAME.github.io/*"));
+    // Only a real link once we know whose copy it is; otherwise "#" would just
+    // open this guide again in a new tab.
+    set("edit-link", (edit) => {
+      if (w.user && w.repo) {
+        edit.href = `https://github.com/${w.user}/${w.repo}/edit/main/site/settings.js`;
+        edit.removeAttribute("aria-disabled");
+        edit.querySelector("b").textContent = "Open settings.js on GitHub";
+      } else {
+        edit.removeAttribute("href");
+        edit.setAttribute("aria-disabled", "true");
+        edit.querySelector("b").textContent = "Open settings.js on GitHub (type your GitHub name and copy name in step 1 first)";
+      }
+    });
 
     const google = mapsChoice() === "google";
     document.body.classList.toggle("free-maps", !google);
-    $("v-gname").textContent = google ? "GOOGLE_MAPS_KEY" : "GOOGLE_DRIVE_KEY";
-    $("v-gnote").textContent = google ? "Google Maps (and photos)" : "Photos only. Leave out if you skipped step 3.";
+    set("v-gname", (el) => (el.textContent = google ? "GOOGLE_MAPS_KEY" : "GOOGLE_DRIVE_KEY"));
+    set("v-gnote", (el) => (el.textContent = google ? "Google Maps (and photos)" : "Photos only. Leave out if you skipped step 3."));
     const spot = isSpot();
     document.querySelectorAll("[data-dev]").forEach((el) => (el.hidden = el.dataset.dev !== (spot ? "spot" : "garmin")));
-    $("v-mapshare").textContent = mapshareName($("mapshare").value) || "(fill in step 2)";
-    $("v-spot").textContent = spotId($("spot").value) || "(fill in step 2)";
-    $("v-gkey").textContent = ($("gkey").value || "").trim() || "(fill in step 3)";
+    set("v-mapshare", (el) => (el.textContent = mapshareName(val("mapshare")) || "(fill in step 2)"));
+    set("v-spot", (el) => (el.textContent = spotId(val("spot")) || "(fill in step 2)"));
+    set("v-gkey", (el) => (el.textContent = val("gkey").trim() || "(fill in step 3)"));
     // Recorded tracks by themselves (beta): Garmin Connect or Ride with GPS.
-    document.querySelectorAll("[data-src]").forEach((el) => (el.hidden = el.dataset.src !== $("autosrc").value));
+    const src = val("autosrc") || (spot ? "rwgps" : "garmin");
+    document.querySelectorAll("[data-src]").forEach((el) => (el.hidden = el.dataset.src !== src));
     // Ride with GPS: where its sign-in and notices go.
     const wu = workerUrl();
-    $("v-rw-cb").textContent = wu ? `${wu}/rwgps/callback` : "(fill in your Worker address in step 4)";
-    $("v-rw-hook").textContent = wu ? `${wu}/rwgps/webhook` : "(fill in your Worker address in step 4)";
-    $("settings-out").textContent =
-      `// Your tracker's settings: the address of your Cloudflare Worker, and your\n` +
+    set("v-rw-cb", (el) => (el.textContent = wu ? `${wu}/rwgps/callback` : "(fill in your Worker address in step 4)"));
+    set("v-rw-hook", (el) => (el.textContent = wu ? `${wu}/rwgps/webhook` : "(fill in your Worker address in step 4)"));
+    set("settings-out", (el) => (el.textContent =
+      `// Ride Studio's settings: the address of your Cloudflare Worker, and your\n` +
       `// MapShare name (used for the "Garmin MapShare" backup link on your map).\n` +
-      `// The setup page (setup.html) writes this for you to paste in.\n` +
-      `window.TRACKER_SETTINGS = {\n  workerUrl: "${workerUrl().replace(/"/g, "")}",\n  mapshareId: "${spot ? "" : mapshareName($("mapshare").value).replace(/"/g, "")}",\n};\n`;
+      `// The setup guide (site/guide/connect.html) writes this for you to paste in.\n` +
+      `window.TRACKER_SETTINGS = {\n  workerUrl: "${workerUrl().replace(/"/g, "")}",\n  mapshareId: "${spot ? "" : mapshareName(val("mapshare")).replace(/"/g, "")}",\n};\n`));
     remember();
   }
 
   // ---------- checks ----------
 
+  let LIST = "checks"; // where item() adds its line: step 6, or a step's own "Check this step"
   function item(title) {
     const li = document.createElement("li");
     li.innerHTML = '<div class="t"></div><div class="fix"></div>';
     li.querySelector(".t").textContent = `⏳ ${title}`;
-    $("checks").appendChild(li);
+    $(LIST).appendChild(li);
     return {
-      ok(text) { li.className = "ok"; li.querySelector(".t").textContent = `✓ ${title}`; li.querySelector(".fix").textContent = text || ""; },
+      ok(text, html) { li.className = "ok"; li.querySelector(".t").textContent = `✓ ${title}`; li.querySelector(".fix")[html ? "innerHTML" : "textContent"] = text || ""; },
       bad(text) { li.className = "bad"; li.querySelector(".t").textContent = `✗ ${title}`; li.querySelector(".fix").textContent = text; },
-      warn(text) { li.className = "warn"; li.querySelector(".t").textContent = `! ${title}`; li.querySelector(".fix").textContent = text; },
+      warn(text, html) { li.className = "warn"; li.querySelector(".t").textContent = `! ${title}`; li.querySelector(".fix")[html ? "innerHTML" : "textContent"] = text; },
     };
+  }
+
+  // Optional page "Google's map in the planner": Check my Google key. Asks
+  // Google's Map Tiles for a session from this site, the same request the
+  // planner makes, and turns Google's answer into the step to fix.
+  async function checkTiles() {
+    const out = $("tiles-result");
+    out.innerHTML = "";
+    const li = document.createElement("li");
+    out.appendChild(li);
+    const say = (cls, title, html) => { li.className = cls; li.innerHTML = `<div class="t"></div><div class="fix">${html || ""}</div>`; li.querySelector(".t").textContent = title; };
+    say("", "⏳ Asking Google…");
+    let key = val("gkey").trim();
+    if (!key && workerUrl()) {
+      try { key = ((await getJson(`${workerUrl()}/config`)).body || {}).googleMapsKey || ""; if (key && $("gkey")) { $("gkey").value = key; remember(); } } catch (e) { /* no Worker answer */ }
+    }
+    if (!key) return say("warn", "! No Google key yet", 'Paste your Google key above (Google Cloud → <b>APIs &amp; Services</b> → <b>Credentials</b> → <b>Show key</b>), then check again.');
+    const w = where();
+    const site = w.user ? `https://${w.user}.github.io/*` : "https://YOUR-GITHUB-NAME.github.io/*";
+    let res, j = {};
+    try {
+      res = await fetch(`https://tile.googleapis.com/v1/createSession?key=${encodeURIComponent(key)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
+        body: JSON.stringify({ mapType: "roadmap", language: navigator.language || "en-US", region: "US" }),
+      });
+      j = await res.json().catch(() => ({}));
+    } catch (e) { return say("warn", "! Couldn't reach Google", "Check your signal and try again."); }
+    if (res.ok && j.session) {
+      return say("ok", "✓ Map Tiles is on for this key", w.own ? "The planner will show Google's map while you have signal." : "Note: this page isn't on your own copy, so the website setting wasn't tested. Open this page on your own Ride Studio to be sure.");
+    }
+    const e = j.error || {};
+    const reason = ((e.details || []).find((d) => d && d.reason) || {}).reason || "";
+    const msg = String(e.message || "");
+    const step = (id, n) => `<a href="#${id}">step ${n} above</a>`;
+    const wait = " If you changed something in the last few minutes, Google may still be catching up: wait about 5 minutes and check again.";
+    const list = (items) => items.map((t) => `<br />• ${t}`).join("") + "<br />";
+    const TITLE = "! Google's map isn't working with this key yet";
+    // Google answers a website it doesn't allow with a plain "Permission denied"
+    // (ACCESS_DENIED), so it doesn't say which setting it is: offer the likely ones.
+    if (reason === "API_KEY_HTTP_REFERRER_BLOCKED" || reason === "ACCESS_DENIED" || /referer|referrer|permission denied on the service/i.test(msg))
+      return say("warn", TITLE, `Google said no without giving a reason. These are the usual causes, most likely first:${list([
+        `<b>Websites</b> (under Application restrictions) may need <code>${site}</code> (${step("pg-site", 3)}).`,
+        `<b>Map Tiles API</b> may need ticking under <b>API restrictions</b> (${step("pg-api", 2)}).`,
+      ])}${wait}`);
+    if (reason === "SERVICE_DISABLED" || /has not been used|is disabled/i.test(msg))
+      return say("warn", TITLE, `Google says Map Tiles API isn't enabled yet for this key's project. Turning it on is step 1 above.${wait}`);
+    if (reason === "API_KEY_SERVICE_BLOCKED" || /not authorized to use this service/i.test(msg))
+      return say("warn", TITLE, `Google says this key isn't allowed to use Map Tiles yet. Ticking <b>Map Tiles API</b> under <b>API restrictions</b> usually sorts it (${step("pg-api", 2)}).${wait}`);
+    if (reason === "API_KEY_INVALID" || /api key not valid|invalid api key/i.test(msg))
+      return say("warn", TITLE, "Google didn't recognise this key. Often it's just a small copy-and-paste slip: copy it again from Google Cloud → <b>APIs &amp; Services</b> → <b>Credentials</b> → <b>Show key</b>, paste it above, and check again.");
+    if (reason === "BILLING_DISABLED" || /billing/i.test(msg))
+      return say("warn", TITLE, 'Google is asking for a billing account on this key\'s project. You can link one in Google Cloud → <b>Billing</b> (see <a href="map.html">step 3</a>); the free monthly allowance still applies.');
+    const p = document.createElement("span"); p.textContent = msg || `Google said ${res.status}`;
+    say("warn", TITLE, `Google's message: "${p.innerHTML}". Steps 1 to 3 above cover the usual settings.${wait}`);
+  }
+
+  // Step 2's "Check this step": before there's a Worker, only the shape of the
+  // MapShare name or SPOT Feed ID can be checked here (Garmin and SPOT don't
+  // answer web pages directly). Step 4's check asks them for real.
+  function checkDevice() {
+    LIST = "checks-s2";
+    $(LIST).textContent = "";
+    const later = " Your Worker asks Garmin for real in step 4's <b>Check this step</b>.";
+    if (isSpot()) {
+      const c = item("SPOT XML Feed ID");
+      const id = spotId(val("spot"));
+      if (!id) return c.warn("Paste your XML Feed ID above first.");
+      if (id.length < 20 || id.length > 40) return c.warn(`That doesn't look quite like a Feed ID yet (it's usually about 33 letters and numbers, and this has ${id.length}). It may be worth copying it again from <b>View Details</b>.`);
+      return c.ok(`Looks like a Feed ID: <code>${id}</code>. Your Worker asks SPOT for real in step 4's <b>Check this step</b>.`, true);
+    }
+    const c = item("Garmin MapShare name");
+    const name = mapshareName(val("mapshare"));
+    if (!name) return c.warn("Type your MapShare name above first (the part after share.garmin.com/).");
+    if (!/^[A-Za-z0-9_.-]{2,60}$/.test(name)) return c.warn(`"${name.replace(/[<>&]/g, "")}" has characters a MapShare name usually doesn't. It may be worth copying it again from explore.garmin.com → Social → MapShare.`);
+    c.ok(`Looks like a MapShare name. Open <a href="https://share.garmin.com/${name}" target="_blank" rel="noopener">share.garmin.com/${name}</a> to see that it shows your map.${later}`, true);
+  }
+
+  // One-tap maps and updates: does GitHub accept the Worker's GITHUB_TOKEN for
+  // this copy? Uses the Worker's own Build maps status (no build is started).
+  async function checkToken() {
+    LIST = "checks-token";
+    $(LIST).textContent = "";
+    const c = item("GitHub token for one-tap maps and updates");
+    let worker = workerUrl() || (window.TRACKER_SETTINGS?.workerUrl || "").replace(/\/+$/, "");
+    let stored = {};
+    try { stored = { api: localStorage.getItem("admin.api") || "", pw: localStorage.getItem("admin.pw") || "" }; } catch (e) { /* fine */ }
+    if (!worker) worker = stored.api.replace(/\/+$/, "");
+    const pw = ($("token-pw") && $("token-pw").value) || stored.pw;
+    if (!worker) return c.warn("Ride Studio doesn't know your Worker's address on this device yet. Fill it in at the end of <a href=\"worker.html\">step 4</a>, then check again.", true);
+    if (!pw) return c.warn("Type your admin password above (it's only used for this check), then check again.");
+    const w = where();
+    const repo = w.own ? `${w.user}/${w.repo}` : "";
+    let r;
+    try { r = await getJson(`${worker}/admin/build-maps${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`, { headers: { Authorization: `Bearer ${pw}` } }); }
+    catch (e) { return c.warn("Couldn't reach your Worker just now. Check your signal and try again."); }
+    const b = r.body || {};
+    const err = String(b.error || "");
+    const wait = " If you changed something in the last minute, check that you clicked <b>Deploy</b> in Cloudflare, then try again.";
+    if (r.status === 401) return c.warn("Your Worker didn't accept that admin password. It may be worth typing it again.");
+    if (r.status === 501) return c.warn(`Your Worker doesn't have a <code>GITHUB_TOKEN</code> yet. Adding it is step 5 above.${wait}`, true);
+    if (b.tokenProblem) return c.warn(`GitHub didn't accept the token. It may have expired or been copied with a small slip: steps 1 to 5 above make a fresh one.${wait}`, true);
+    if (!r.ok && /404|403/.test(err)) return c.warn(`GitHub accepted the token, but it doesn't seem to reach this copy of Ride Studio${repo ? ` (<code>${repo}</code>)` : ""}. In GitHub, the token's <b>Repository access</b> may need your copy (step 2 above), and <b>Actions</b> may need <b>Read and write</b> (step 3).`, true);
+    if (!r.ok) return c.warn(`Your Worker couldn't ask GitHub just now${err ? ` ("${err.replace(/[<>&]/g, "")}")` : ""}. Try again in a minute.`, true);
+    const when = b.tokenExpires ? new Date(b.tokenExpires).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
+    c.ok(`GitHub accepts the token for this copy.${when ? ` It expires ${when}; Base Camp reminds you 30 days before.` : ""} Please make sure <b>Actions</b> is set to <b>Read and write</b> (step 3): reading is all this check can test without starting a build.`, true);
   }
 
   async function getJson(url, opts) {
@@ -170,28 +299,38 @@
     });
   }
 
-  async function runChecks() {
-    $("checks").textContent = "";
-    $("all-done").hidden = true;
+  // Step 6 checks everything; "Check this step" on steps 4 and 5 runs only
+  // their part, as soon as the rider has done it.
+  const STEP_PARTS = { 4: ["worker", "storage", "admin", "device"], 5: ["site", "settings", "worker"] };
+  async function runChecks(step) {
+    const want = (k) => !step || STEP_PARTS[step].includes(k);
+    LIST = step ? `checks-s${step}` : "checks";
+    const done = $(step ? `done-s${step}` : "all-done");
+    $(LIST).textContent = "";
+    if (done) done.hidden = true;
     const w = where();
     let allGood = true;
     const fail = () => (allGood = false);
 
     // 1. Website
-    const c1 = item("Your website is on");
-    if (w.own) c1.ok(`Your map: ${siteBase(w)}`);
-    else { c1.warn("Open this page on your own copy (step 1) for the full check."); fail(); }
+    if (want("site")) {
+      const c1 = item("Your website is on");
+      if (w.own) c1.ok(`Your map: ${siteBase(w)}`);
+      else { c1.warn("Open this page on your own copy (step 1) for the full check."); fail(); }
+    }
 
     // 5. settings.js on this site
-    const c5 = item("Website is connected to your Worker (step 5)");
     let worker = "";
+    if (want("settings")) {
+    const c5 = item("Website is connected to your Worker (step 5)");
     try {
-      const txt = await (await fetch(`settings.js?t=${Date.now()}`, { cache: "no-store" })).text();
+      const txt = await (await fetch(`${SITE}settings.js?t=${Date.now()}`, { cache: "no-store" })).text();
       worker = (/workerUrl:\s*"([^"]*)"/.exec(txt) || [])[1] || "";
       if (!worker) { c5.bad("settings.js is still empty. Do step 5: copy the settings file, open settings.js on GitHub, paste, and commit. Then wait a minute and check again."); fail(); }
       else if (workerUrl() && worker.replace(/\/+$/, "") !== workerUrl()) { c5.warn(`settings.js has ${worker}, but step 4 says ${workerUrl()}. If you just committed, wait a minute; otherwise redo step 5.`); fail(); }
       else c5.ok(worker);
     } catch (e) { c5.bad("Couldn't read settings.js on your site."); fail(); }
+    }
     worker = (worker || workerUrl()).replace(/\/+$/, "");
 
     // 4. Worker
@@ -208,12 +347,15 @@
     }
 
     if (cfg) {
+      if (want("storage")) {
       const cs = item("Storage is connected (step 4.5)");
       if (cfg.storage) cs.ok(); else { cs.bad("Worker → Bindings → Add binding → KV namespace. Name it exactly RIDES and pick your 'rides' storage. Then Deploy."); fail(); }
 
       const cp = item("Admin password is set (step 4.6)");
       if (cfg.adminPassword) cp.ok(); else { cp.bad("Worker → Settings → Runtime variables and secrets → + Add Variable → type Secret, name ADMIN_PASSWORD, value: your password. Then Deploy."); fail(); }
+      }
 
+      if (want("device")) {
       // Tracking device: SPOT (beta) if SPOT_FEED_ID is set, else Garmin
       if (cfg.device === "spot") {
         const cg = item("SPOT XML Feed answers (step 2, beta)");
@@ -229,7 +371,7 @@
         if (cfg.mapshareSet) cg.warn("MAPSHARE_ID is also set; SPOT_FEED_ID wins. Delete MAPSHARE_ID in Cloudflare if you track with SPOT.");
       } else {
         const cg = item("Garmin MapShare answers (step 2)");
-        const msName = cfg.mapshareId || mapshareName($("mapshare").value) || "your MapShare"; // a private tracker doesn't show it
+        const msName = cfg.mapshareId || mapshareName(val("mapshare")) || "your MapShare"; // a private tracker doesn't show it
         if (!cfg.mapshareId && !cfg.mapshareSet) { cg.bad(isSpot() ? "SPOT_FEED_ID isn't set in Cloudflare (step 4.6)." : "MAPSHARE_ID isn't set in Cloudflare (step 4.6)."); fail(); }
         else {
           try {
@@ -243,9 +385,11 @@
         }
       }
 
+      }
+      if (!step) {
       // Maps
       const cm = item(cfg.googleMapsKey ? "Google Maps works on your site (step 3)" : "Map: free map (OpenStreetMap)");
-      if (!cfg.googleMapsKey) cm.ok("No Google Maps key is set, so your tracker uses the free map.");
+      if (!cfg.googleMapsKey) cm.ok("No Google Maps key is set, so Ride Studio uses the free map.");
       else if (!w.own) cm.warn("Open this page on your own copy to test the Google Maps key (Google only allows it on your site).");
       else {
         const r = await testGoogleMaps(cfg.googleMapsKey);
@@ -255,7 +399,7 @@
 
       // Photos: a Google Drive folder (needs the Google key) or an iCloud Shared Album (beta, no key)
       const key = cfg.googleDriveKey || cfg.googleMapsKey;
-      const link = $("folder").value;
+      const link = $("folder") ? $("folder").value : "";
       const folder = (/folders\/([A-Za-z0-9_-]{10,})/.exec(link) || /[?&]id=([A-Za-z0-9_-]{10,})/.exec(link) || [])[1];
       const album = (/photos\.icloud\.com\/shared\/album\/([A-Za-z0-9_-]{6,80})/i.exec(link) || /icloud\.com\/sharedalbum\/(?:[a-z-]+\/)?#([A-Za-z0-9]{6,40})/i.exec(link) || [])[1];
       if (album) {
@@ -289,7 +433,7 @@
       }
 
       // Password (only if typed)
-      const pw = $("pw").value;
+      const pw = $("pw") ? $("pw").value : "";
       const ca = item("Base Camp sign-in");
       if (!pw) ca.warn("Type your admin password above to test it (optional).");
       else {
@@ -317,17 +461,20 @@
         } else gi.ok("Key is set." + (pw ? "" : " (Type your admin password above to test it.)"));
       }
       if (cfg.rwgps === "partial") {
-        item("Ride with GPS (optional, beta)").warn(`Almost: add ${(cfg.rwgpsMissing || []).join(", ")} to the Worker (see "Recorded tracks by themselves" below), then Deploy.`);
+        item("Ride with GPS (optional, beta)").warn(`Almost: add ${(cfg.rwgpsMissing || []).join(", ")} to the Worker (see "Recorded tracks by themselves" in the guide's Optional pages), then Deploy.`);
       } else if (cfg.rwgps === "ready") {
         const cr = item("Ride with GPS (optional, beta)");
         const st = auto?.rwgps;
         if (st?.connected) cr.ok(`Connected${st.name ? ` as ${st.name}` : ""}. Finished rides are added by themselves.`);
-        else cr.warn("Settings are in. Last step: Base Camp → a ride → Recorded tracks → Connect Ride with GPS." + (pw ? "" : " (Type your admin password above to see whether it's connected.)"));
+        else cr.warn("Settings are in. Last step: Ride Studio → Workshop → pick a ride → Edit this ride → Recorded tracks → Connect Ride with GPS." + (pw ? "" : " (Type your admin password above to see whether it's connected.)"));
+      }
       }
     } else allGood = false;
 
-    $("all-done").hidden = !allGood;
-    if (allGood) $("s7").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (done) {
+      done.hidden = !allGood;
+      if (allGood && !step) done.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }
 
   // ---------- "Ask an AI" ----------
@@ -338,11 +485,15 @@
     4: "Cloudflare: creating a Worker, pasting code, making a KV namespace, adding a binding called RIDES, and adding variables and a secret",
     5: "GitHub: editing the file site/settings.js in my repository and committing the change",
     6: "Running the setup checks",
+    9: "One-tap maps and updates (optional): a GitHub fine-grained personal access token for my Ride Studio repository with Actions: Read and write, added to my Cloudflare Worker as the secret GITHUB_TOKEN",
+    10: "A private map (optional): Private in Base Camp with a viewer password; optionally MAPSHARE_PASSWORD as a Cloudflare Worker secret, and TRACKER_VIEW_PASSWORD as a GitHub Actions repository secret for offline map builds",
+    11: "Google's map in the planner (optional): enabling Map Tiles API in Google Cloud, ticking it in my API key's API restrictions, and making sure the key's Websites restriction includes https://MY-GITHUB-NAME.github.io/*",
+    12: "Choosing optional extras for Ride Studio (recorded tracks from Garmin Connect or Ride with GPS, one-tap maps and updates, a private map, Google's map in the planner)",
     8: "Recorded tracks by themselves (optional): either a Garmin Connect Personal API key (connect.garmin.com/app/settings/personalApiToken) added to my Cloudflare Worker as the secret GARMIN_CONNECT_KEY, or Ride with GPS (a Ride with GPS API client with a redirect URI and webhook URL; RWGPS_API_KEY, RWGPS_CLIENT_ID as text and RWGPS_CLIENT_SECRET, RWGPS_API_SECRET as secrets; then Connect on Base Camp)",
   };
 
   function aiPrompt(step) {
-    const checks = [...document.querySelectorAll("#checks li")].map((li) => li.innerText.replace(/\n+/g, " — ")).join("\n");
+    const checks = [...document.querySelectorAll("#checks > li, #tiles-result > li, [id^=checks-] > li")].map((li) => li.innerText.replace(/\n+/g, " — ")).join("\n");
     return `I'm setting up a personal bike-ride tracking website from a template, and I'm not very technical. Please guide me one click at a time.
 
 The setup uses: a GitHub repository with GitHub Pages turned on (the website), a Cloudflare Worker with a Workers KV namespace (the backend), ${isSpot() ? "a SPOT satellite tracker's XML Feed (my GPS positions)" : "Garmin MapShare (my GPS positions)"}, ${mapsChoice() === "google" ? "a Google Cloud API key for Google Maps and Google Drive" : "a free OpenStreetMap map, and a Google Cloud API key for Google Drive photos"}.
@@ -361,20 +512,16 @@ I'll attach a screenshot of what I see. What exactly should I click or type next
   let chCfg = null;
 
   function enterChange() {
-    document.body.classList.add("change-mode");
-    $("change").hidden = false;
-    document.querySelector(".intro h1").textContent = "Change a service";
     const w = workerUrl();
     $("ch-ask").hidden = !!w;
     if (w) chLoad(w);
     else $("ch-msg").textContent = "Type your Worker address (it's in your site's settings.js, or on Cloudflare's Workers page).";
   }
-  function exitChange(target) {
-    document.body.classList.remove("change-mode");
-    $("change").hidden = true;
-    document.querySelector(".intro h1").textContent = "Set up Ride Studio";
-    history.replaceState(null, "", location.pathname + location.search + (target || ""));
-    if (target) $(target.slice(1))?.scrollIntoView({ behavior: "smooth" });
+  // A link in a recipe to a setup step: that step's page, set up for the
+  // choice (SPOT, Google Maps, Ride with GPS…).
+  function goStep(id) {
+    const [file, hash] = PAGE_OF[id] ? [PAGE_OF[id], ""] : [`${id}.html`, ""];
+    location.href = file + location.search + hash;
   }
 
   async function chLoad(w) {
@@ -406,81 +553,81 @@ I'll attach a screenshot of what I see. What exactly should I click or type next
     const out = [];
     const dev = $("ch-dev-to").value, map = $("ch-map-to").value, ph = $("ch-ph-to").value, at = $("ch-at-to").value;
     if (dev === "spot") out.push(`<h3>Tracking device → SPOT</h3><ol>
-      <li>In your SPOT account: <b>Settings &amp; Billing</b> → <b>XML Feed</b> → create a feed (public, all message types) and copy its Feed ID. <a href="#s2" data-go="s2" data-device="spot">Details in step 2</a>.</li>
+      <li>In your SPOT account: <b>Settings &amp; Billing</b> → <b>XML Feed</b> → create a feed (public, all message types) and copy its Feed ID. <a href="device.html" data-go="s2" data-device="spot">Details in step 2</a>.</li>
       <li>${CF}: add ${v("SPOT_FEED_ID", "Text")}; if the feed has a password, ${v("SPOT_FEED_PASSWORD", "Secret")}. <span class="remove">Delete</span> ${v("MAPSHARE_ID")} and ${v("MAPSHARE_PASSWORD")} if they're there.</li>
       <li>Same Worker → <b>Settings</b> → <b>Trigger events</b> → <b>+ Add</b> → <b>Cron Triggers</b> → hourly (SPOT only keeps 7 days).</li>
       <li><b>Deploy</b>.</li>
-      <li>Optional: redo <a href="#s5" data-go="s5" data-device="spot">step 5</a> so your map stops showing a Garmin MapShare backup link.</li></ol>
+      <li>Optional: redo <a href="connect.html" data-go="s5" data-device="spot">step 5</a> so your map stops showing a Garmin MapShare backup link.</li></ol>
       <p class="hint">Switch between rides, not during one: a ride's live track comes from the device that's set up while it runs.</p>`);
     if (dev === "garmin") out.push(`<h3>Tracking device → Garmin inReach</h3><ol>
-      <li>Turn MapShare on at explore.garmin.com (no MapShare password) and note your MapShare name. <a href="#s2" data-go="s2" data-device="garmin">Details in step 2</a>.</li>
+      <li>Turn MapShare on at explore.garmin.com (no MapShare password) and note your MapShare name. <a href="device.html" data-go="s2" data-device="garmin">Details in step 2</a>.</li>
       <li>${CF}: add ${v("MAPSHARE_ID", "Text")}. <span class="remove">Delete</span> ${v("SPOT_FEED_ID")} and ${v("SPOT_FEED_PASSWORD")} (while a SPOT feed is set, the Worker follows the SPOT).</li>
       <li><b>Deploy</b>. The hourly Cron Trigger can stay: it also checks for recorded tracks.</li>
-      <li>Redo <a href="#s5" data-go="s5" data-device="garmin">step 5</a> so your map shows the Garmin MapShare backup link.</li></ol>
+      <li>Redo <a href="connect.html" data-go="s5" data-device="garmin">step 5</a> so your map shows the Garmin MapShare backup link.</li></ol>
       <p class="hint">Switch between rides, not during one.</p>`);
     if (map === "google") out.push(`<h3>Map → Google Maps</h3><ol>
-      <li>Make a Google Cloud key for Google Maps (Google asks for a card). <a href="#s3" data-go="s3" data-maps="google">Step 3, Google option</a> lists the APIs to turn on and the website restriction.</li>
+      <li>Make a Google Cloud key for Google Maps (Google asks for a card). <a href="map.html" data-go="s3" data-maps="google">Step 3, Google option</a> lists the APIs to turn on and the website restriction.</li>
       <li>${CF}: add ${v("GOOGLE_MAPS_KEY", "Text")}. It also reads Drive photos, so ${v("GOOGLE_DRIVE_KEY")} can be deleted if you only made one key.</li>
       <li><b>Deploy</b>. Your map switches to Google the next time it's opened.</li></ol>`);
     if (map === "free") out.push(`<h3>Map → free map</h3><ol>
       <li>${CF}: <span class="remove">delete</span> ${v("GOOGLE_MAPS_KEY")}.${c.googleMapsKey ? ` If your photos come from Google Drive, first add ${v("GOOGLE_DRIVE_KEY", "Text")} with the same key, so Drive photos keep working.` : ""}</li>
       <li><b>Deploy</b>. Optional: in Google Cloud you can turn off the Maps APIs, or keep them for later.</li></ol>`);
     if (ph === "drive") out.push(`<h3>Photos → Google Drive folder</h3><ol>
-      ${c.googleMapsKey || c.googleDriveKey ? "" : `<li>Make a Google key for Drive (no card needed): <a href="#s3" data-go="s3" data-maps="free">step 3</a>. Then ${CF}: add ${v("GOOGLE_DRIVE_KEY", "Text")} and <b>Deploy</b>.</li>`}
-      <li>Make a Google Drive folder shared with <b>Anyone with the link</b> (<a href="#s7" data-go="s7">step 7</a>).</li>
+      ${c.googleMapsKey || c.googleDriveKey ? "" : `<li>Make a Google key for Drive (no card needed): <a href="map.html" data-go="s3" data-maps="free">step 3</a>. Then ${CF}: add ${v("GOOGLE_DRIVE_KEY", "Text")} and <b>Deploy</b>.</li>`}
+      <li>Make a Google Drive folder shared with <b>Anyone with the link</b> (<a href="first-ride.html" data-go="s7">step 7</a>).</li>
       <li>Base Camp → the ride → <b>Photo folder</b>: paste the folder's link, <b>Save</b>. Each ride can have its own.</li></ol>`);
     if (ph === "icloud") out.push(`<h3>Photos → iCloud Shared Album (beta)</h3><ol>
-      <li>In Photos: the album → <b>⋯</b> → <b>Manage Shared Album</b> → <b>Sharing Options</b> → <b>Anyone with the link</b> → <b>Copy Album Link</b> (older iPhones: People → Public Website). <a href="#s7" data-go="s7">Details in step 7</a>.</li>
+      <li>In Photos: the album → <b>⋯</b> → <b>Manage Shared Album</b> → <b>Sharing Options</b> → <b>Anyone with the link</b> → <b>Copy Album Link</b> (older iPhones: People → Public Website). <a href="first-ride.html" data-go="s7">Details in step 7</a>.</li>
       <li>Base Camp → the ride → <b>Photo folder</b>: paste the album link, <b>Save</b>. Nothing to change in Cloudflare.</li></ol>`);
     const rw = c.rwgps && c.rwgps !== "off";
     if (at === "garmin") out.push(`<h3>Recorded tracks → Garmin Connect</h3><ol>
-      <li>Garmin Connect (on a computer) → Settings → <b>Personal API</b> → <b>Create Key</b>; copy it. <a href="#autotrack" data-go="autotrack" data-autosrc="garmin">Details</a>.</li>
+      <li>Garmin Connect (on a computer) → Settings → <b>Personal API</b> → <b>Create Key</b>; copy it. <a href="recorded-tracks.html" data-go="autotrack" data-autosrc="garmin">Details</a>.</li>
       <li>${CF}: add ${v("GARMIN_CONNECT_KEY", "Secret")}.${rw ? ` To stop Ride with GPS: Base Camp → a ride → <b>Disconnect Ride with GPS</b>, then <span class="remove">delete</span> ${v("RWGPS_API_KEY")}, ${v("RWGPS_CLIENT_ID")}, ${v("RWGPS_CLIENT_SECRET")}, ${v("RWGPS_API_SECRET")}. (Keeping both is fine too: the same ride just arrives twice and replaces itself.)` : ""}</li>
       <li><b>Deploy</b>, then open Base Camp: it checks Garmin and adds rides from the last 30 days.</li></ol>`);
     if (at === "rwgps") out.push(`<h3>Recorded tracks → Ride with GPS</h3><ol>
-      <li>Ride with GPS account, Garmin Connect → Connected Apps → Ride with GPS, and your own API client: <a href="#autotrack" data-go="autotrack" data-autosrc="rwgps">the Ride with GPS steps</a> (four values into Cloudflare).</li>
+      <li>Ride with GPS account, Garmin Connect → Connected Apps → Ride with GPS, and your own API client: <a href="recorded-tracks.html" data-go="autotrack" data-autosrc="rwgps">the Ride with GPS steps</a> (four values into Cloudflare).</li>
       ${c.garminConnect ? `<li>${CF}: <span class="remove">delete</span> ${v("GARMIN_CONNECT_KEY")} (or keep it; the same ride just arrives twice and replaces itself).</li>` : ""}
       <li><b>Deploy</b>, then Base Camp → a ride → <b>Connect Ride with GPS</b>.</li></ol>`);
     if (at === "off") out.push(`<h3>Recorded tracks → off</h3><ol>
       ${rw ? `<li>Base Camp → a ride → <b>Disconnect Ride with GPS</b>.</li>` : ""}
       <li>${CF}: <span class="remove">delete</span> ${[c.garminConnect && v("GARMIN_CONNECT_KEY"), rw && `${v("RWGPS_API_KEY")}, ${v("RWGPS_CLIENT_ID")}, ${v("RWGPS_CLIENT_SECRET")}, ${v("RWGPS_API_SECRET")}`].filter(Boolean).join(", ") || "nothing: it's already off"}, then <b>Deploy</b>. Tracks already added stay.</li></ol>`);
     const box = $("ch-recipe");
-    box.innerHTML = out.length ? out.join("") + `<p><button id="ch-check" type="button" class="primary">Check everything</button> <span class="hint">runs the setup checks on your tracker (step 6)</span></p>` : (chCfg ? `<p class="hint">Pick what to change in the right-hand column.</p>` : "");
+    box.innerHTML = out.length ? out.join("") + `<p><button id="ch-check" type="button" class="primary">Check everything</button> <span class="hint">runs the setup checks on your Ride Studio (step 6)</span></p>` : (chCfg ? `<p class="hint">Pick what to change in the right-hand column.</p>` : "");
   }
 
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-go]");
     if (a) {
       e.preventDefault();
-      if (a.dataset.device) { $("device").value = a.dataset.device; }
-      if (a.dataset.autosrc) { $("autosrc").value = a.dataset.autosrc; }
-      if (a.dataset.maps) { const r = document.querySelector(`input[name="maps"][value="${a.dataset.maps}"]`); if (r) r.checked = true; }
-      refresh();
-      exitChange(`#${a.dataset.go}`);
+      if (a.dataset.device) saved.device = a.dataset.device;
+      if (a.dataset.autosrc) saved.autosrc = a.dataset.autosrc;
+      if (a.dataset.maps) saved.maps = a.dataset.maps;
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (err) { /* private window */ }
+      goStep(a.dataset.go);
       return;
     }
-    if (e.target.id === "ch-check") { exitChange("#s6"); $("run-check")?.click(); }
-    if (e.target.id === "ch-exit") { e.preventDefault(); exitChange(""); }
+    if (e.target.id === "ch-check") { try { sessionStorage.setItem("guide.autocheck", "1"); } catch (err) { /* fine */ } location.href = `check.html${location.search}`; }
     if (e.target.id === "ch-load") {
-      $("worker").value = $("ch-worker").value.trim();
+      saved.worker = $("ch-worker").value.trim();
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (err) { /* private window */ }
       refresh();
       chLoad(workerUrl());
     }
   });
   ["ch-dev-to", "ch-map-to", "ch-ph-to", "ch-at-to"].forEach((id) => document.addEventListener("change", (e) => { if (e.target.id === id) chRecipe(); }));
-  window.addEventListener("hashchange", () => { if (location.hash === "#change") enterChange(); });
+
 
   // ---------- start ----------
 
   document.addEventListener("DOMContentLoaded", () => {
     FIELDS.forEach((f) => { if ($(f) && saved[f]) $(f).value = saved[f]; });
     // SPOT riders have no Garmin Connect: start them on Ride with GPS.
-    if (!saved.autosrc && saved.device === "spot") $("autosrc").value = "rwgps";
+    if (!saved.autosrc && saved.device === "spot" && $("autosrc")) $("autosrc").value = "rwgps";
     if (saved.maps) { const r = document.querySelector(`input[name="maps"][value="${saved.maps}"]`); if (r) r.checked = true; }
-    if (!saved.worker && window.TRACKER_SETTINGS?.workerUrl) $("worker").value = window.TRACKER_SETTINGS.workerUrl;
-    // From Base Camp's "Change a service" link on another site: ?worker=…
+    if (!saved.worker && window.TRACKER_SETTINGS?.workerUrl) { saved.worker = window.TRACKER_SETTINGS.workerUrl; if ($("worker")) $("worker").value = saved.worker; }
+    // From Base Camp's "Switch a device or service" link on another site: ?worker=…
     const qw = new URLSearchParams(location.search).get("worker");
-    if (qw) $("worker").value = qw;
+    if (qw) { saved.worker = qw; if ($("worker")) $("worker").value = qw; }
     FIELDS.forEach((f) => { $(f)?.addEventListener("input", refresh); $(f)?.addEventListener("change", refresh); });
     document.querySelectorAll('input[name="maps"]').forEach((r) => r.addEventListener("change", refresh));
     document.addEventListener("click", (e) => {
@@ -490,18 +637,27 @@ I'll attach a screenshot of what I see. What exactly should I click or type next
       else if (b.dataset.copyFrom) copy($(b.dataset.copyFrom).textContent.trim() + (b.dataset.copyFrom === "settings-out" ? "\n" : ""));
       else if (b.classList.contains("ai")) copy(aiPrompt(b.dataset.step)).then(() => toast("Copied: paste it into Claude or ChatGPT with a screenshot"));
     });
-    $("copy-worker").addEventListener("click", async () => {
+    $("copy-worker")?.addEventListener("click", async () => {
       try {
-        const code = await (await fetch(`../worker/worker.js?t=${Date.now()}`, { cache: "no-store" })).text();
+        const code = await (await fetch(`${SITE}../worker/worker.js?t=${Date.now()}`, { cache: "no-store" })).text();
         if (!/export default/.test(code)) throw new Error("not the Worker");
         await copy(code);
         $("worker-size").textContent = `(${code.split("\n").length.toLocaleString()} lines copied)`;
       } catch (e) {
-        toast("Couldn't load the Worker code. Open this page on your own copy (step 1).");
+        toast("Couldn't load the Worker code. Open this guide on your own copy (step 1).");
       }
     });
-    $("run-check").addEventListener("click", () => runChecks());
+    $("run-check")?.addEventListener("click", () => runChecks());
+    $("check-tiles")?.addEventListener("click", () => checkTiles());
+    $("check-s2")?.addEventListener("click", () => checkDevice());
+    $("check-s4")?.addEventListener("click", () => runChecks(4));
+    $("check-s5")?.addEventListener("click", () => runChecks(5));
+    $("check-token")?.addEventListener("click", () => checkToken());
     refresh();
-    if (location.hash === "#change") enterChange();
+    if ($("change")) enterChange();
+    // From Switch a device or service's "Check everything".
+    let auto = null;
+    try { auto = sessionStorage.getItem("guide.autocheck"); sessionStorage.removeItem("guide.autocheck"); } catch (e) { /* fine */ }
+    if (auto && $("run-check")) runChecks();
   });
 })();

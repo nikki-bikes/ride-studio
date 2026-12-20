@@ -13,7 +13,7 @@ body { background: var(--bg); color: var(--text); font: 15px/1.45 var(--font); o
 /* Phone: bar + map pinned at the top (46% of the screen); the profile and
    totals fill the rest of the first screen; the page scrolls under the map. */
 .screen { display: contents; }
-.top-fixed { position: sticky; top: 0; z-index: 5; height: 48vh; height: 48svh; display: flex; flex-direction: column; background: var(--bg); padding-top: env(safe-area-inset-top); }
+.top-fixed { position: sticky; top: 0; z-index: 5; height: 48vh; height: var(--plan-map-h, 48svh); display: flex; flex-direction: column; background: var(--bg); padding-top: env(safe-area-inset-top); }
 
 /* Ride choice + units, at the top of the scrolling part. */
 .ride-row { display: flex; align-items: center; gap: 8px; }
@@ -44,7 +44,14 @@ body { background: var(--bg); color: var(--text); font: 15px/1.45 var(--font); o
 html.rs-tabbed .more { padding-bottom: 4px; }
 .map-wrap { position: relative; flex: 1; min-height: 120px; }
 .pf-band { flex: 0 0 auto; padding: 4px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); border-top: 1px solid var(--line); background: var(--bg); }
-.pf-band .profile { margin: 2px 0 0; height: clamp(120px, calc(52svh - 174px - var(--rs-tabs-h, 0px)), 400px); }
+.pf-band .profile { margin: 2px 0 0; height: var(--plan-pf-h, clamp(120px, calc(52svh - 174px - var(--rs-tabs-h, 0px)), 400px)); }
+/* The bar between the map and the profile: drag it to share the room differently. */
+.split { position: relative; flex: 0 0 16px; display: flex; align-items: center; justify-content: center; cursor: row-resize; touch-action: none; user-select: none; -webkit-user-select: none; background: var(--panel); border-top: 1px solid var(--line); }
+.split::before { content: ""; position: absolute; inset: -8px 0; } /* a bigger target for a finger */
+.split span { width: 48px; height: 4px; border-radius: 2px; background: var(--muted); }
+.split:hover span, .split:focus-visible span, .split.drag span { background: var(--text); }
+.split:focus-visible { outline: 2px solid var(--main); outline-offset: -2px; }
+body.map-full .split { display: none; }
 /* Where A and B are along the route, under the profile. */
 .pos { margin: 0; min-height: 18px; font-size: 0.8rem; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
 #map { position: absolute; inset: 0; background: #2a3033; }
@@ -139,8 +146,23 @@ button:disabled { opacity: 0.5; }
   .pf-band { grid-column: 1; grid-row: 3; }
   .more { display: none; }
   .sheet { grid-column: 2; grid-row: 1 / 4; overflow-y: auto; border-top: 0; border-left: 1px solid var(--line); }
-  .pf-band .profile { height: clamp(200px, 30vh, 340px); }
+  .pf-band .profile { height: var(--plan-pf-h, clamp(200px, 30vh, 340px)); }
   .stats-big { justify-content: start; gap: 0 48px; }
+}
+/* Wide computer windows: the A–B totals (or the hint) and the profile zoom
+   sit on the tool bar's empty right side, so the profile gets their room. */
+@media (min-width: 1200px) {
+  body { grid-template-columns: fit-content(55%) minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr) auto auto auto; }
+  .top-fixed { grid-column: 1 / 3; }
+  .tools { align-items: center; }
+  .pf-band { display: contents; }
+  .pf-head { grid-column: 2; grid-row: 2; margin: 0; min-height: 0; gap: 12px; padding: 4px max(10px, env(safe-area-inset-right)) 4px 16px; border-top: 1px solid var(--line); background: var(--bg); }
+  .pf-band .profile { grid-column: 1 / 3; grid-row: 3; margin: 0; border-top: 1px solid var(--line); height: var(--plan-pf-h, clamp(248px, calc(30vh + 48px), 388px)); }
+  .pos { grid-column: 1 / 3; grid-row: 4; padding-bottom: 2px; }
+  .sheet { grid-column: 3; grid-row: 1 / 5; }
+  .stats-big { gap: 0 24px; justify-content: center; }
+  .stats-big .stat.big .v { font-size: 1.15rem; }
+  .pf-hint { font-size: 0.85rem; line-height: 1.3; }
 }
 }
 
@@ -157,3 +179,12 @@ button:disabled { opacity: 0.5; }
 .note-pop p { margin: 4px 0 0; white-space: pre-wrap; }
 .plan-app { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--line, #2f383c); border-radius: 10px; font-size: 0.85rem; color: var(--muted); }
 .plan-app a { color: #ff8a57; font-weight: 600; }
+
+.map-choice { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.map-choice .hint { margin: 8px 0 0; }
+.map-choice .map-setup { color: #f0b429; }
+.map-choice .map-setup a { color: inherit; }
+.g-attrib { position: absolute; left: 8px; bottom: 40px; z-index: 2; display: flex; align-items: center; gap: 8px; pointer-events: none; font: 10px/1.2 system-ui, sans-serif; color: #333; }
+.g-attrib span { background: rgba(255, 255, 255, 0.8); padding: 1px 4px; border-radius: 3px; }
+.g-attrib b { font: 700 14px/1 system-ui, sans-serif; color: #5f6368; background: rgba(255,255,255,.8); padding: 1px 4px; border-radius: 3px; }
+.g-attrib[hidden] { display: none; }

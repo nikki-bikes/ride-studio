@@ -84,8 +84,20 @@
   .needs h2 { margin: 0 0 4px; font-size: 16px; color: #ffcf7a; }
   .needs a { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 44px; text-decoration: none; color: var(--text); border-top: 1px solid #3a3020; padding: 8px 0 0; }
   .needs a b { color: var(--amber); font-weight: 600; white-space: nowrap; }
-  .allgood { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #13251c; border: 1px solid #23493a; font-size: 14px; }
-  .allgood::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--green); flex: 0 0 auto; }
+  .allgood { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; padding: 12px 14px; border-radius: 12px; background: #13251c; border: 1px solid #23493a; font-size: 14px; }
+  .allgood::before { content: ""; grid-row: 1 / 3; width: 10px; height: 10px; border-radius: 50%; background: var(--green); }
+  .allgood b { font-size: 15px; }
+  .allgood span { color: var(--soft); font-size: 13px; }
+  .minimap { position: relative; border-radius: 10px; overflow: hidden; background: #0f1a17; }
+  .minimap > svg { display: block; }
+  .minimap .mm { position: absolute; inset: 0; pointer-events: none; }
+  .minimap.has-map { height: 150px; }
+  .minimap.tall.has-map { height: 210px; border-radius: 0; }
+  .minimap.has-map > svg { visibility: hidden; position: absolute; }
+  .minimap .maplibregl-ctrl-attrib, .minimap .maplibregl-ctrl-attrib-inner { font-size: 9px; line-height: 1.3; }
+  .minimap .maplibregl-ctrl-attrib { margin: 0 4px 4px 0 !important; padding: 1px 4px !important; min-height: 0 !important; }
+  .minimap .maplibregl-ctrl-attrib-button { display: none; }
+  .ver { margin: 6px 0 0; text-align: center; font-size: 12px; color: var(--muted); }
   .days { padding: 14px 16px 6px; gap: 0; }
   .days h2 { margin: 0 0 6px; font-size: 18px; }
   .dayrow { display: grid; grid-template-columns: 12px 4.2em minmax(0, 1fr) auto auto; gap: 10px; align-items: center; min-height: 38px; font-size: 15px; }
@@ -99,6 +111,7 @@
   #cards { display: flex; flex-direction: column; gap: 14px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.css" />
 <link rel="manifest" href="app.webmanifest" />
 <meta name="theme-color" content="#0e1714" />
 <link rel="apple-touch-icon" href="icons/rider-apple-180.png" />
@@ -108,7 +121,7 @@
 </head>
 <body>
 <main id="home" aria-live="polite">
-  <a class="gear" href="admin.html" aria-label="Base Camp: rides, daily plan, settings" title="Base Camp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.4A7.5 7.5 0 0 0 7 6.4l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.5 7.5 0 0 0 2.6 1.5l.4 2.4h4l.4-2.4a7.5 7.5 0 0 0 2.6-1.5l2.4.9 2-3.4z"/></svg></a>
+  <a class="gear" href="admin.html" aria-label="Base Camp: daily plan and settings" title="Base Camp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.5 7.5 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.4A7.5 7.5 0 0 0 7 6.4l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.5 7.5 0 0 0 2.6 1.5l.4 2.4h4l.4-2.4a7.5 7.5 0 0 0 2.6-1.5l2.4.9 2-3.4z"/></svg></a>
   <div class="top">
     <div><div class="brand">Ride Studio</div><h1 id="ride-name">Loading…</h1></div>
     <div class="top-right"><div id="ride-pill" class="pill" hidden></div></div>
@@ -119,10 +132,15 @@
 <script src="settings.js"></script>
 <script src="js/viewkey.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@photostructure/tz-lookup@11.8.0/tz.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/dist/pmtiles.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@protomaps/basemaps@5.7.2/dist/basemaps.js"></script>
 <script src="js/units.js?v=202612191340"></script>
 <script src="js/geo.js?v=202612142344"></script>
 <script src="js/progress.js?v=202612160407"></script>
-<script src="js/studio-home.js?v=202612191358"></script>
-<script src="js/app.js?v=202612200342"></script>
+<script src="js/studio-home.js?v=202612201327"></script>
+<script src="js/app.js?v=202612200946"></script>
+<script src="js/qtip.js?v=202612201645"></script>
+<script src="js/feedback-button.js?v=202612201400"></script>
 </body>
 </html>

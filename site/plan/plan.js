@@ -180,6 +180,75 @@
 
   // ---------- map ----------
 
+  // Google's map, as an option while there's signal (Map Tiles API: Google's
+  // tiles in this map engine, with Google's logo and credits shown). With no
+  // signal, or if Google refuses, the planner uses the OpenStreetMap maps as
+  // always; offline saving is OpenStreetMap only (Google's map can't be kept).
+  // The rider's Google Maps key, from their Worker's /config (see start()).
+  const GOOGLE_KEY = () => { try { return localStorage.getItem("plan.gkey") || ""; } catch (e) { return ""; } };
+  const G = { session: null, shown: false, failed: false, setup: false, attribTimer: 0 };
+  const wantGoogle = () => !!GOOGLE_KEY() && !G.setup && navigator.onLine && !S.preview && !G.failed;
+  // Map with signal: with a Google key, Google's map while there's signal
+  // (OpenStreetMap offline). If the key's Map Tiles API isn't set up, the
+  // planner page offers the guide instead.
+  function mapChoice() {
+    const mc = $("map-choice");
+    if (!mc) return;
+    mc.hidden = !GOOGLE_KEY();
+    $("map-google-on").hidden = G.setup;
+    $("map-google-setup").hidden = !G.setup;
+  }
+  async function googleSession() {
+    try {
+      const c = JSON.parse(localStorage.getItem("plan.gsession") || "null");
+      if (c && c.key === GOOGLE_KEY() && Number(c.expiry) * 1000 > Date.now() + 3600e3) return c.session;
+    } catch (e) { /* none saved */ }
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 6000);
+    const res = await fetch(`https://tile.googleapis.com/v1/createSession?key=${encodeURIComponent(GOOGLE_KEY())}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: ctl.signal,
+      body: JSON.stringify({ mapType: "roadmap", language: navigator.language || "en-US", region: "US", scale: "scaleFactor2x", highDpi: true }),
+    });
+    clearTimeout(timer);
+    const j = await res.json().catch(() => ({}));
+    // Google answered no: the key's Map Tiles API isn't set up (the planner page says so).
+    if (!res.ok || !j.session) throw Object.assign(new Error(j.error?.message || `Google said ${res.status}`), { setup: true });
+    try { localStorage.setItem("plan.gsession", JSON.stringify({ key: GOOGLE_KEY(), session: j.session, expiry: j.expiry })); } catch (e) { /* fine */ }
+    return j.session;
+  }
+  function googleStyle(session) {
+    return {
+      version: 8,
+      sources: { google: { type: "raster", tiles: [`https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${session}&key=${GOOGLE_KEY()}`], tileSize: 256, maxzoom: 22 } },
+      layers: [{ id: "google", type: "raster", source: "google" }],
+    };
+  }
+  // Google's logo and its data credits (they change with the view).
+  function googleAttribution(on) {
+    let el = $("g-attrib");
+    if (!on) { if (el) el.hidden = true; return; }
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "g-attrib";
+      el.className = "g-attrib";
+      el.innerHTML = '<img alt="Google" src="https://maps.gstatic.com/mapfiles/api-3/images/google4_hdpi.png" height="18"><span></span>';
+      el.querySelector("img").addEventListener("error", (e) => { e.target.replaceWith(Object.assign(document.createElement("b"), { textContent: "Google" })); });
+      $("map").appendChild(el);
+      S.map.on("moveend", () => { if (G.shown) { clearTimeout(G.attribTimer); G.attribTimer = setTimeout(googleCredits, 400); } });
+    }
+    el.hidden = false;
+    googleCredits();
+  }
+  async function googleCredits() {
+    const b = S.map.getBounds();
+    try {
+      const q = new URLSearchParams({ session: G.session, key: GOOGLE_KEY(), zoom: String(Math.round(S.map.getZoom())), north: b.getNorth().toFixed(5), south: b.getSouth().toFixed(5), east: b.getEast().toFixed(5), west: b.getWest().toFixed(5) });
+      const j = await (await fetch(`https://tile.googleapis.com/tile/v1/viewport?${q}`)).json();
+      const t = $("g-attrib")?.querySelector("span");
+      if (t) t.textContent = j.copyright || "Map data © Google";
+    } catch (e) { const t = $("g-attrib")?.querySelector("span"); if (t && !t.textContent) t.textContent = "Map data © Google"; }
+  }
+
   function baseStyle(tilesUrl) {
     const style = { version: 8, sources: {}, layers: [] };
     if (tilesUrl) {
@@ -200,6 +269,12 @@
     S.scale = new maplibregl.ScaleControl({ unit: Units.metric ? "metric" : "imperial" });
     S.map.addControl(S.scale, "bottom-left");
     S.map.on("click", onMapClick);
+    S.map.on("error", (e) => {
+      if (!G.shown || e.sourceId !== "google" || G.failed) return;
+      G.failed = true;
+      toast("Google's map stopped loading. Showing OpenStreetMap.", 7000);
+      setBasemap();
+    });
     // Pointer cursor over route lines (desktop): they can be tapped.
     ["routes-main", "routes-alt"].forEach((id) => {
       S.map.on("mouseenter", id, () => (S.map.getCanvas().style.cursor = "pointer"));
@@ -266,6 +341,22 @@
     if (legacy) archives.push(new pmtiles.PMTiles(new pmtiles.FileSource(new File([await legacy.blob()], `${S.ride.id}.pmtiles`))));
     S.archives = archives;
     S.mapGen = (S.mapGen || 0) + 1;
+    if (wantGoogle()) {
+      try {
+        G.session = await googleSession();
+        S.map.setStyle(googleStyle(G.session), { diff: false });
+        G.shown = true;
+        googleAttribution(true);
+        $("map-note").hidden = true;
+        return;
+      } catch (e) {
+        G.failed = true;
+        if (e.setup) { G.setup = true; mapChoice(); }
+        else toast(`Google's map isn't available (${e.message}). Showing OpenStreetMap.`, 9000);
+      }
+    }
+    G.shown = false;
+    googleAttribution(false);
     S.map.setStyle(baseStyle(archives.length ? `ridemap://g${S.mapGen}` : null), { diff: false }); // full reload, so our layers are re-added on style.load
     const note = $("map-note");
     const online = navigator.onLine && !S.preview;
@@ -424,6 +515,126 @@
     pts.forEach((p) => b.extend([p.lon, p.lat]));
     if (hold) S.holdMap = Date.now(); // the profile already shows this stretch
     S.map.fitBounds(b, { padding: 40, maxZoom: 15, duration: 500 });
+  }
+
+  // ---------- the bar between the map and the profile ----------
+  // Drag it (mouse, finger, or arrow keys when focused) to give the map or the
+  // profile more of the room; double-click resets. The share is remembered on
+  // this device. While it moves, A–B stays in view, taking the same share of
+  // the map and sitting in the same place as before.
+  function initSplit() {
+    const bar = $("split");
+    const top = document.querySelector(".top-fixed");
+    const pf = document.querySelector(".pf-band .profile");
+    const mapEl = $("map");
+    const root = document.documentElement.style;
+    const KEY = "plan.split";
+    const MIN_MAP = 120, MIN_PF = 70;
+    const desk = () => matchMedia("(min-width: 900px)").matches;
+    const h = (el) => el.getBoundingClientRect().height;
+    let share = null; // the profile's share of map + profile; null = the page's own sizes
+    try { const v = parseFloat(localStorage.getItem(KEY)); if (v > 0 && v < 1) share = v; } catch (e) { /* fine */ }
+
+    // Map height m and profile height p, in pixels.
+    const set = (m, p) => {
+      const extra = h(top) - h(mapEl); // the bar itself, and the notch on phones
+      root.setProperty("--plan-pf-h", `${Math.round(p)}px`);
+      if (desk()) root.removeProperty("--plan-map-h"); // there the map takes what's left
+      else root.setProperty("--plan-map-h", `${Math.round(m + extra)}px`);
+    };
+    const clampMap = (m, t) => Math.max(MIN_MAP, Math.min(t - MIN_PF, m));
+    const apply = () => {
+      root.removeProperty("--plan-pf-h");
+      root.removeProperty("--plan-map-h");
+      if (share == null) return;
+      const t = h(mapEl) + h(pf);
+      const m = clampMap(t * (1 - share), t);
+      set(m, t - m);
+    };
+
+    // Where A–B sits on the map now, so it can be put back the same way.
+    function frame() {
+      const r = S.routes[S.routeIdx];
+      if (!S.map || !r || S.a == null || S.b == null) return null;
+      const [m0, m1] = [Math.min(S.a, S.b), Math.max(S.a, S.b)];
+      const pts = [pointAt(r, m0), ...r.pts.filter((p) => p.m > m0 && p.m < m1), pointAt(r, m1)];
+      const b = new maplibregl.LngLatBounds([pts[0].lon, pts[0].lat], [pts[0].lon, pts[0].lat]);
+      pts.forEach((p) => b.extend([p.lon, p.lat]));
+      const W = mapEl.clientWidth, H = mapEl.clientHeight;
+      const nw = S.map.project(b.getNorthWest()), se = S.map.project(b.getSouthEast());
+      const fx = Math.abs(se.x - nw.x) / W, fy = Math.abs(se.y - nw.y) / H;
+      const inView = Math.min(nw.x, se.x) >= 0 && Math.max(nw.x, se.x) <= W && Math.min(nw.y, se.y) >= 0 && Math.max(nw.y, se.y) <= H;
+      const c = b.getCenter(), pc = S.map.project(c);
+      // A–B not fully on the map: from now on show it all, centred, like Fit A–B.
+      if (!inView) return { b, c, fill: 0.8, rx: 0, ry: 0 };
+      return { b, c, fill: Math.max(0.02, fx, fy), rx: (pc.x - W / 2) / W, ry: (pc.y - H / 2) / H };
+    }
+    function reframe(f) {
+      if (!f) return;
+      const cam = S.map.cameraForBounds(f.b, { padding: 0, bearing: S.map.getBearing() });
+      if (!cam) return;
+      const z = Math.max(S.map.getMinZoom(), Math.min(S.map.getMaxZoom(), cam.zoom + Math.log2(f.fill)));
+      S.map.jumpTo({ center: f.c, zoom: z });
+      const W = mapEl.clientWidth, H = mapEl.clientHeight;
+      S.map.jumpTo({ center: S.map.unproject([W / 2 - f.rx * W, H / 2 - f.ry * H]) });
+      // Keep both pins fully on the map (they're 30 px): zoom out or nudge if needed.
+      const M = 36;
+      const box = () => { const a = S.map.project(f.b.getNorthWest()), b = S.map.project(f.b.getSouthEast()); return { x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) }; };
+      let k = box();
+      const s = Math.min(1, (W - 2 * M) / Math.max(1, k.x1 - k.x0), (H - 2 * M) / Math.max(1, k.y1 - k.y0));
+      if (s < 1) { S.map.jumpTo({ zoom: S.map.getZoom() + Math.log2(s) }); k = box(); }
+      const dx = k.x0 < M ? k.x0 - M : k.x1 > W - M ? k.x1 - (W - M) : 0;
+      const dy = k.y0 < M ? k.y0 - M : k.y1 > H - M ? k.y1 - (H - M) : 0;
+      if (dx || dy) S.map.jumpTo({ center: S.map.unproject([W / 2 + dx, H / 2 + dy]) });
+    }
+    let raf = 0, keep = null;
+    const redraw = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; if (!S.map) return; S.map.resize(); reframe(keep); });
+    };
+    const save = () => {
+      const t = h(mapEl) + h(pf);
+      share = h(pf) / t;
+      try { localStorage.setItem(KEY, share.toFixed(3)); } catch (e) { /* fine */ }
+    };
+    const moveBy = (start, dy) => { const t = start.m + start.p; const m = clampMap(start.m + dy, t); set(m, t - m); redraw(); };
+
+    let drag = null;
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add("drag");
+      keep = frame();
+      drag = { y: e.clientY, m: h(mapEl), p: h(pf) };
+    });
+    bar.addEventListener("pointermove", (e) => { if (drag) moveBy(drag, e.clientY - drag.y); });
+    const end = () => { if (!drag) return; drag = null; bar.classList.remove("drag"); save(); };
+    bar.addEventListener("pointerup", end);
+    bar.addEventListener("pointercancel", end);
+    bar.addEventListener("keydown", (e) => {
+      const dy = { ArrowUp: -24, ArrowDown: 24, PageUp: -96, PageDown: 96 }[e.key];
+      if (!dy) return;
+      e.preventDefault();
+      keep = frame();
+      moveBy({ m: h(mapEl), p: h(pf) }, dy);
+      save();
+    });
+    bar.addEventListener("dblclick", () => {
+      keep = frame();
+      share = null;
+      try { localStorage.removeItem(KEY); } catch (e) { /* fine */ }
+      apply();
+      redraw();
+    });
+    // A new window size or turning the phone: same share of the new room.
+    let rz = 0;
+    const again = () => { if (drag) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { keep = null; apply(); }); };
+    window.addEventListener("resize", again);
+    // The rows around them settle once the ride loads (hint → totals): share again then.
+    const ro = new ResizeObserver(again);
+    [".tools", ".pf-head", ".pos"].forEach((sel) => { const el = document.querySelector(sel); if (el) ro.observe(el); });
+    apply();
   }
 
   // ---------- profile view (which stretch of the route it shows) ----------
@@ -878,14 +1089,6 @@
 
   $("btn-build").addEventListener("click", buildNow);
 
-  // Which saved copy of the planner this phone is running (from the offline
-  // cache's name, e.g. plan-app-v28), shown small at the bottom of the page.
-  try {
-    caches.keys().then((keys) => {
-      const v = keys.map((k) => /^plan-app-v(\d+)$/.exec(k)?.[1]).filter(Boolean).map(Number).sort((a, b) => b - a)[0];
-      if (v) $("app-ver").textContent = `· planner version ${v}`;
-    }).catch(() => {});
-  } catch (e) { /* no cache support */ }
   $("build-pw").addEventListener("submit", (e) => {
     e.preventDefault();
     const pw = $("build-pw-in").value;
@@ -1235,16 +1438,26 @@
   async function start() {
     setNet();
     window.addEventListener("online", () => { setNet(); if (S.ride) loadRide(S.ride.id); });
-    window.addEventListener("offline", () => { setNet(); if (S.ride) renderRouteList(); });
+    window.addEventListener("offline", () => { setNet(); if (S.ride) renderRouteList(); if (G.shown && S.ride) setBasemap(); });
+    const offerGoogle = mapChoice;
+    offerGoogle();
     try {
       // the Worker address from ../settings.js (loaded by index.html)
       if (window.TRACKER_SETTINGS?.workerUrl) S.api = window.TRACKER_SETTINGS.workerUrl.replace(/\/$/, "");
     } catch (e) { /* use the fallback */ }
     // Private tracker: ask for the viewer password once (skipped offline).
+    // The same answer carries the Google Maps key (kept on the phone), which
+    // offers Google's map in the planner while there's signal.
     try {
-      if (navigator.onLine && S.api) await window.trackerUnlock?.(await (await fetch(`${S.api}/config`, { cache: "no-store" })).json());
+      if (navigator.onLine && S.api) {
+        const cfg = await (await fetch(`${S.api}/config`, { cache: "no-store" })).json();
+        try { localStorage.setItem("plan.gkey", cfg.googleMapsKey || ""); } catch (e) { /* fine */ }
+        offerGoogle();
+        await window.trackerUnlock?.(cfg);
+      }
     } catch (e) { /* offline or no Worker yet */ }
     initMap();
+    initSplit();
     profileGestures();
     $("btn-a-here").addEventListener("click", () => locate(true));
     $("btn-locate").addEventListener("click", () => locate(false));
