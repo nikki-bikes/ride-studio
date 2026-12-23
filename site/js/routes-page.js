@@ -99,6 +99,30 @@
     } catch (e) { W.files = []; }
   }
 
+  // Routes added to a ride on the Go page wait in "from-go": the Workshop takes
+  // them in itself, so one that's already open never saves over them.
+  async function takeFromGo() {
+    let got = [];
+    try {
+      const d = await db();
+      got = await new Promise((res) => {
+        const s = d.transaction("kv", "readwrite").objectStore("kv"), r = s.get("from-go");
+        r.onsuccess = () => { if (r.result) s.delete("from-go"); res(r.result || []); };
+        r.onerror = () => res([]);
+      });
+    } catch (e) { /* private mode */ }
+    if (!got.length) return;
+    got.forEach(({ name, ride, parts }) => {
+      const id = W.seq++;
+      const f = { id, name, color: COLORS[(id - 1) % COLORS.length], visible: true, parts, history: [], ride };
+      ensurePartColors(f);
+      W.files.push(f);
+    });
+    await save();
+    rideFacts();
+    renderAll(false);
+  }
+
   // ---------- loading files ----------
 
   async function addFiles(list) {
@@ -233,6 +257,28 @@
     let n = 0;
     files.forEach((f) => f.parts.forEach((p) => p.forEach((c, i) => { if (i % 10 === 0 || i === p.length - 1) { b.extend({ lat: c[1], lng: c[0] }); n++; } })));
     if (n) W.map.fitBounds(b, 40);
+    return n > 0;
+  }
+
+  // Where the map opens: the picked ride's main route (as sent to its Public
+  // Map), else its alternates, else this device's files for it. Files on no
+  // ride show with every ride, so they only count when there's nothing else.
+  function fitRide() {
+    if (!W.map) return;
+    const id = curRide();
+    if (id && T.view?.id === id && fitTo(T.view.files)) return;
+    if (id && fitTo(W.files.filter((f) => f.ride === id))) return;
+    fitTo(W.files.filter(on));
+  }
+  async function focusRide(opening) {
+    const ride = T.ride;
+    if (!ride) return;
+    const all = ride.routes || [], mains = all.filter((x) => x.role === "main");
+    const got = await Promise.all((mains.length ? mains : all).map((x) => tapi("GET", `/rides/${encodeURIComponent(ride.id)}/routes/${encodeURIComponent(x.id)}`).catch(() => null)));
+    if (curRide() !== ride.id) return; // another ride was picked meanwhile
+    const parts = got.flatMap((g) => g?.features || []).flatMap(({ geometry: g }) => (g?.type === "LineString" ? [g.coordinates] : g?.type === "MultiLineString" ? g.coordinates : []));
+    T.view = { id: ride.id, files: [{ parts }] };
+    if (!(opening && W.touched)) fitRide(); // already moving the map: leave it there
   }
 
   // Ends within JOIN_MAX_M of another part's end (each end once, nearest).
@@ -325,7 +371,64 @@
 
   // ---------- list + panels ----------
 
-  function renderList() {
+  // The list below the map is rebuilt after most changes. Keep its place:
+  // note where a card (the one being worked on, or the top one in view) sits
+  // before, and put it back there after, now and once the page has settled.
+  let placeDepth = 0, broughtAt = 0, placeGen = 0;
+  const touched = { el: null, at: 0 }; // what was last tapped in the list
+  document.addEventListener("pointerdown", (e) => { if (e.target.closest?.(".panel")) Object.assign(touched, { el: e.target, at: Date.now() }); }, true);
+  // The rider's own scrolling (finger, wheel, keys) is never undone.
+  let scrolledAt = 0;
+  ["touchmove", "wheel", "keydown"].forEach((ev) => document.addEventListener(ev, () => { scrolledAt = Date.now(); }, { capture: true, passive: true }));
+  // Scroll a card into view on purpose (keepPlace leaves that alone).
+  const bring = (el, o) => { if (!el) return; broughtAt = Date.now(); el.scrollIntoView(o); };
+  function keepPlace(fn, args) {
+    if (placeDepth) return fn(...args);
+    const panel = document.querySelector(".panel");
+    if (!panel) return fn(...args);
+    const keyOf = (el) => (el.dataset?.id != null ? `.${el.classList[0]}[data-id="${CSS.escape(el.dataset.id)}"]` : el.id ? `#${CSS.escape(el.id)}` : null);
+    const pick = () => {
+      const hit = Date.now() - touched.at < 3000 && touched.el?.isConnected ? touched.el : null;
+      const act = hit || document.activeElement;
+      const own = act && panel.contains(act) ? act.closest(".poi[data-id], .file[data-id]") || (act.id ? act : null) : null;
+      if (own && keyOf(own)) return own;
+      const top = Math.max(panel.getBoundingClientRect().top, 0);
+      for (const sel of [".file[data-id], .poi[data-id]", "[id]"]) { // cards first
+        for (const el of panel.querySelectorAll(sel)) {
+          const r = el.getBoundingClientRect();
+          if (r.height && r.bottom > top && keyOf(el)) return el;
+        }
+      }
+      return null;
+    };
+    const a = pick();
+    const key = a && keyOf(a), y = a ? a.getBoundingClientRect().top : 0;
+    const top0 = panel.scrollTop;
+    placeDepth++;
+    let out;
+    try { out = fn(...args); } finally { placeDepth--; }
+    const back = () => {
+      const el = key && panel.querySelector(key);
+      if (!el) { panel.scrollTop = top0; return; }
+      const d = el.getBoundingClientRect().top - y;
+      if (Math.abs(d) < 1) return;
+      if (panel.scrollHeight > panel.clientHeight + 1) panel.scrollTop += d;
+      else if (document.scrollingElement) document.scrollingElement.scrollTop += d;
+    };
+    back();
+    // Again once the page settles (a phone can still jump after a list
+    // closes), unless the rider scrolled since or a card was brought into
+    // view on purpose (e.g. "Show").
+    const t0 = Date.now(), gen = ++placeGen; // only the latest rebuild puts it back
+    const later = () => { if (gen === placeGen && broughtAt < t0 - 1500 && scrolledAt < t0) back(); };
+    requestAnimationFrame(later);
+    setTimeout(later, 250);
+    setTimeout(later, 600);
+    return out;
+  }
+
+  function renderList(...a) { return keepPlace(renderListNow, a); }
+  function renderListNow() {
     const box = $("files");
     box.textContent = "";
     $("intro").hidden = W.files.length > 0;
@@ -658,7 +761,7 @@
         if (f.partColors) { f.partColors.splice(pi, 1); if (f.parts.length === 1) f.color = f.partColors[0]; }
         ensurePartColors(f);
         const id = W.seq++;
-        W.files.splice(W.files.indexOf(f) + 1, 0, { id, name: `${f.name.replace(/\.[^.]+$/, "")} part ${pi + 1}.gpx`, color: col, visible: true, parts: [moved], history: [] });
+        W.files.splice(W.files.indexOf(f) + 1, 0, { id, name: `${f.name.replace(/\.[^.]+$/, "")} part ${pi + 1}.gpx`, color: col, visible: true, parts: [moved], history: [], ...(f.ride ? { ride: f.ride } : {}) });
         W.part = null;
         W.a = W.b = null;
         save();
@@ -677,7 +780,8 @@
     });
   }
 
-  function renderEdit() {
+  function renderEdit(...a) { return keepPlace(renderEditNow, a); }
+  function renderEditNow() {
     const f = W.files.find((x) => x.id === W.sel);
     $("edit").hidden = !f;
     if (!f) return;
@@ -715,9 +819,9 @@
     }
     if (!b) {
       $("edit-hint").textContent = `A at ${where(a)} along the file. Tap again for B, or:`;
-      add("Delete before A", (g) => { g.parts[a.part] = g.parts[a.part].slice(a.idx); g.parts.splice(0, a.part); }, "Deleted everything before A", true);
-      add("Delete after A", (g) => { g.parts[a.part] = g.parts[a.part].slice(0, a.idx + 1); g.parts.splice(a.part + 1); }, "Deleted everything after A", true);
-      add("Split at A", (g) => { const p = g.parts[a.part]; g.parts.splice(a.part, 1, p.slice(0, a.idx + 1), p.slice(a.idx)); }, "Split into two parts at A");
+      add("Delete before A", ...A1.before(), true);
+      add("Delete after A", ...A1.after(), true);
+      add("Split at A", ...A1.split());
       return;
     }
     if (a.part !== b.part) {
@@ -737,6 +841,12 @@
     const a = W.a, b = W.b;
     if (!a || !b || a.part !== b.part) return null;
     return { part: a.part, i: Math.min(a.idx, b.idx), j: Math.max(a.idx, b.idx) };
+  };
+  // Edits with only A placed, shared the same way: [fn, msg], or null.
+  const A1 = {
+    before() { const a = W.a; return a && [(g) => { g.parts[a.part] = g.parts[a.part].slice(a.idx); g.parts.splice(0, a.part); }, "Deleted everything before A"]; },
+    after() { const a = W.a; return a && [(g) => { g.parts[a.part] = g.parts[a.part].slice(0, a.idx + 1); g.parts.splice(a.part + 1); }, "Deleted everything after A"]; },
+    split() { const a = W.a; return a && [(g) => { const p = g.parts[a.part]; g.parts.splice(a.part, 1, p.slice(0, a.idx + 1), p.slice(a.idx)); }, "Split into two parts at A"]; },
   };
   const AB = {
     del() { const r = abRange(); return r && [(g) => { const p = g.parts[r.part]; g.parts.splice(r.part, 1, p.slice(0, r.i + 1), p.slice(r.j)); }, "Deleted A–B"]; },
@@ -769,11 +879,20 @@
     const r = line && abRange();
     $("fs-del-ab").disabled = !r;
     $("fs-keep-ab").disabled = !r;
+    // Only A placed: A's tools in the same spot.
+    const aOnly = !!(line && W.a && !W.b);
+    $("fs-set-a").classList.toggle("off", !aOnly);
+    $("fs-set-ab").classList.toggle("off", aOnly);
+    ["fs-del-before", "fs-del-after", "fs-split-a"].forEach((id) => { $(id).disabled = !aOnly; });
     $("fs-reverse").disabled = !line;
     $("fs-undo").disabled = !line || !f.history.length;
     $("fs-clear").disabled = !line || !W.a;
+    // No A yet: no tools, just how to start (Undo stays while there's an edit to undo).
+    const noA = !line || !W.a;
+    dash.classList.toggle("no-a", noA);
+    $("fs-undo").hidden = noA && $("fs-undo").disabled;
     $("fs-dash-hint").textContent = !line ? "Tap a route to edit it"
-      : !W.a ? "Tap the line for A, then B"
+      : !W.a ? "Tap the route to place A, or A and B, to edit it"
       : !W.b ? "Tap the line again for B"
       : !r ? "A and B are on different parts"
       : `A–B: ${fmt(lengthOf(f.parts[r.part].slice(r.i, r.j + 1)))}`;
@@ -816,6 +935,7 @@
     lodging: { label: "Lodging", letter: "H", color: "#f472b6", sym: "Lodging" },
     camp: { label: "Camp", letter: "C", color: "#4ade80", sym: "Campground" },
     hazard: { label: "Hazard / closure", letter: "!", color: "#f87171", sym: "Danger Area" },
+    bike: { label: "Bike shop", letter: "B", color: "#a3e635", sym: "Bike Trail" },
     other: { label: "Other", letter: "•", color: "#e5e7eb", sym: "Pin, Blue" },
   };
   const SYM_KIND = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [v.sym.toLowerCase(), k]));
@@ -862,7 +982,7 @@
       W.poiOpen = q.id;
       renderPois();
       const t = document.querySelector(`.poi[data-id="${q.id}"] .poi-title`);
-      if (t) { t.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(() => t.focus({ preventScroll: true }), 300); }
+      if (t) { bring(t, { block: "center", behavior: "smooth" }); setTimeout(() => t.focus({ preventScroll: true }), 300); }
     });
     // Delete, with Undo on the toast.
     bar.querySelector(".pm-del").addEventListener("click", () => {
@@ -914,6 +1034,23 @@
     file.append(new Option("No route", ""));
     W.files.forEach((x) => file.append(new Option(x.name, String(x.id))));
     file.value = q.fileId == null || !fileOf(q) ? "" : String(q.fileId);
+    // One-tap types (Evan's picks); tap the lit one again for a plain Note.
+    const kinds = $("fs-poi-kinds");
+    kinds.textContent = "";
+    [["camp", "Camp"], ["lodging", "Lodging"], ["alt", "Alternate"], ["bike", "Bike shop"]].forEach(([key, text]) => {
+      const k = KINDS[key];
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.kind = key;
+      b.innerHTML = `<i style="background:${k.color}">${k.letter}</i>${text}`;
+      b.setAttribute("aria-pressed", String(q.kind === key));
+      b.addEventListener("click", () => {
+        q.kind = W.lastKind = q.kind === key ? "note" : key;
+        kinds.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.kind === q.kind)));
+        save(); renderPins(); renderProfile();
+      });
+      kinds.append(b);
+    });
     name.oninput = () => { q.title = name.value; save(); };
     name.onchange = () => { renderPois(); };
     file.onchange = () => { q.fileId = file.value === "" ? null : Number(file.value); save(); renderPois(); renderProfile(); };
@@ -964,6 +1101,9 @@
       return Math.hypot(px - cx, py - cy) < 22;
     });
   }
+  // A Google place's info card (tap a shop or park on the map). Presses there
+  // are for selecting and copying its text, never for the map.
+  const inCard = (t) => !!t?.closest?.(".gm-style-iw-c");
   function watchMapHold(el) {
     let t = null;
     const stop = () => { clearTimeout(t); t = null; };
@@ -972,6 +1112,7 @@
       if (e.pointerType === "mouse" || !e.isPrimary) return; // a mouse right-clicks instead
       const x = e.clientX, y = e.clientY, at = Date.now();
       if (pinAt(el, x, y)) return;
+      if (inCard(e.target)) return; // pressing a place card's text selects it
       t = setTimeout(() => {
         t = null;
         if (!press.down || press.moved || W.moving != null) return;
@@ -1032,11 +1173,12 @@
     renderProfile();
     if (document.body.classList.contains("map-full")) { openPoiPanel(q); return; }
     const t = document.querySelector(`.poi[data-id="${q.id}"] .poi-title`);
-    if (t) { t.scrollIntoView({ block: "center", behavior: "smooth" }); setTimeout(() => t.focus({ preventScroll: true }), 300); }
+    if (t) { bring(t, { block: "center", behavior: "smooth" }); setTimeout(() => t.focus({ preventScroll: true }), 300); }
   }
 
   function quickPoi(e) {
     if (!e || !e.latLng) return;
+    if (inCard(e.domEvent?.target)) return; // the phone's Copy menu, not a POI
     e.domEvent?.preventDefault?.();
     // A hold on a pin asks "Move?" instead. Some maps only say so when the
     // finger lifts, so on a phone wait for that before adding a POI.
@@ -1078,7 +1220,8 @@
     if (n) toast(`${n} waypoint${n > 1 ? "s" : ""} added as POIs`);
   }
 
-  function renderPois() {
+  function renderPois(...a) { return keepPlace(renderPoisNow, a); }
+  function renderPoisNow() {
     if ($("send-target")?.options.length) updateSendButtons(); // note count on "Send notes"
     renderPins();
     fillNotes();
@@ -1122,7 +1265,7 @@
         if (phone && press.ms >= HOLD_MS && !press.moved && W.moving !== q.id) { hold(); held = false; return; }
         W.poiOpen = q.id;
         renderPois();
-        document.querySelector(`.poi[data-id="${q.id}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        bring(document.querySelector(`.poi[data-id="${q.id}"]`), { block: "nearest", behavior: "smooth" });
       });
       m.addListener("dragend", (e) => {
         const was = { lat: q.lat, lng: q.lng };
@@ -1143,7 +1286,8 @@
   // the Notes section. Open / closed is remembered on this device.
   const notesOpen = new Set((() => { try { return JSON.parse(localStorage.getItem("workshop.notesOpen") || "[]"); } catch (e) { return []; } })());
   const keepOpen = () => { try { localStorage.setItem("workshop.notesOpen", JSON.stringify([...notesOpen])); } catch (e) { /* full */ } };
-  function fillNotes() {
+  function fillNotes(...a) { return keepPlace(fillNotesNow, a); }
+  function fillNotesNow() {
     const sel = W.files.find((f) => f.id === W.sel);
     const opened = W.pois.find((q) => q.id === W.poiOpen);
     if (opened && opened.fileId != null && !notesOpen.has(opened.fileId)) { notesOpen.add(opened.fileId); keepOpen(); }
@@ -1217,7 +1361,16 @@
           const ks = document.createElement("select");
           Object.entries(KINDS).forEach(([key, v]) => ks.append(new Option(v.label, key)));
           ks.value = q.kind;
-          ks.addEventListener("change", () => { q.kind = W.lastKind = ks.value; save(); renderPois(); renderProfile(); });
+          ks.addEventListener("change", () => {
+            // Update this card where it is (no rebuild), so the list doesn't jump.
+            q.kind = W.lastKind = ks.value; save();
+            const nk = KINDS[q.kind] || KINDS.note;
+            dot.style.background = nk.color; dot.textContent = nk.letter;
+            if (!q.title) b.textContent = nk.label;
+            const mini = card.closest(".fnotes")?.querySelector("summary .mini");
+            if (mini) mini.innerHTML = list.slice(0, 8).map(({ q }) => { const k = KINDS[q.kind] || KINDS.note; return `<i style="background:${k.color}">${k.letter}</i>`; }).join("");
+            renderPins(); renderProfile();
+          });
           const ti = document.createElement("input");
           ti.className = "poi-title";
           ti.placeholder = "Title, e.g. Gravel bypass around the closure";
@@ -1250,7 +1403,7 @@
             await save();
             toast(`Saved "${q.title || (KINDS[q.kind] || KINDS.note).label}"`);
             const r = document.querySelector(`.poi[data-id="${q.id}"]`);
-            if (r) { r.scrollIntoView({ block: "nearest", behavior: "smooth" }); r.classList.add("saved"); setTimeout(() => r.classList.remove("saved"), 1200); }
+            if (r) { bring(r, { block: "nearest", behavior: "smooth" }); r.classList.add("saved"); setTimeout(() => r.classList.remove("saved"), 1200); }
           });
           ed.append(fs, ks, ti, no, h, sv);
           card.appendChild(ed);
@@ -1577,10 +1730,13 @@
 
   function renderMerge(f) {
     const sel = $("merge-file");
-    const others = W.files.filter((x) => x.id !== f.id && !x.notesOnly);
+    // Only the picked ride's own files: one not on a ride yet has to be put on
+    // it first ("+ Ride" in Files). "All rides" offers every file.
+    const routes = W.files.filter((x) => x.id !== f.id && !x.notesOnly);
+    const others = allRides() || !curRide() ? routes : routes.filter((x) => x.ride === curRide());
     const keep = sel.value;
     sel.textContent = "";
-    if (!others.length) sel.append(new Option("Add another file first", ""));
+    if (!others.length) sel.append(new Option(routes.length ? "No other files on this ride" : "Add another file first", ""));
     others.forEach((x) => sel.append(new Option(`${x.name} (${fmt(fileLength(x))})`, String(x.id))));
     if (others.some((x) => String(x.id) === keep)) sel.value = keep;
     $("btn-merge-after").disabled = $("btn-merge-before").disabled = !others.length;
@@ -1931,6 +2087,7 @@
     $("sync-ui").hidden = false;
     fillRidePicker(new URLSearchParams(location.search).get("ride") || read("workshop.ride"));
     await loadSendRide();
+    focusRide(true);
     syncState();
   }
 
@@ -2107,12 +2264,85 @@
     W.map.addListener("contextmenu", (e) => quickPoi(e));
     watchPresses($("map"));
     watchMapHold($("map"));
+    // Select-and-copy on a place card: the phone shows its Copy menu through
+    // a contextmenu event, so keep the map (and Google) from swallowing it.
+    $("map").addEventListener("contextmenu", (e) => { if (inCard(e.target)) e.stopPropagation(); }, true);
     // Two quick taps (A then B) or a tap then a hold mustn't zoom the map in.
     W.map.l?.doubleClickZoom?.disable(); // free maps (Leaflet)
-    renderAll(true);
+    ["pointerdown", "wheel"].forEach((t) => $("map").addEventListener(t, () => { W.touched = true; }, { capture: true, passive: true }));
+    renderAll(false);
+    fitRide();
   };
 
+  // Phone: drag bar between the map and the list below (like the Planner's).
+  // The map's share is remembered on this device; double-tap to reset.
+  function initSplit() {
+    const bar = $("wsplit"), lay = document.querySelector(".wlayout");
+    const col = document.querySelector(".mapcol"), wrap = document.querySelector(".map-wrap"), panel = document.querySelector(".panel");
+    if (!bar || !lay || !col || !panel) return;
+    const KEY = "workshop.split", MIN_MAP = 150, MIN_LIST = 90;
+    const phone = () => !matchMedia("(min-width: 900px)").matches;
+    const h = (el) => el.getBoundingClientRect().height;
+    let share = null; // the map column's share of map + list; null = the page's own sizes
+    try { const v = parseFloat(localStorage.getItem(KEY)); if (v > 0 && v < 1) share = v; } catch (e) { /* fine */ }
+    const room = () => h(col) + h(panel);
+    const setCol = (px) => {
+      const t = room();
+      const lo = h(col) - h(wrap) + MIN_MAP; // the map never under 150 px, the profile kept whole
+      px = Math.max(lo, Math.min(t - MIN_LIST, px));
+      lay.style.setProperty("--ws-map-h", `${Math.round(px)}px`);
+      lay.classList.add("sized");
+    };
+    const apply = () => {
+      if (share == null || !phone()) { lay.classList.remove("sized"); lay.style.removeProperty("--ws-map-h"); return; }
+      setCol(room() * share);
+    };
+    const save = () => {
+      share = h(col) / room();
+      try { localStorage.setItem(KEY, share.toFixed(3)); } catch (e) { /* fine */ }
+    };
+    let drag = null;
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add("drag");
+      drag = { y: e.clientY, m: h(col) };
+    });
+    bar.addEventListener("pointermove", (e) => { if (drag) setCol(drag.m + e.clientY - drag.y); });
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      bar.classList.remove("drag");
+      save();
+      window.dispatchEvent(new Event("resize")); // the map redraws for its new size
+    };
+    bar.addEventListener("pointerup", end);
+    bar.addEventListener("pointercancel", end);
+    bar.addEventListener("keydown", (e) => {
+      const dy = { ArrowUp: -24, ArrowDown: 24, PageUp: -96, PageDown: 96 }[e.key];
+      if (!dy) return;
+      e.preventDefault();
+      setCol(h(col) + dy);
+      save();
+    });
+    bar.addEventListener("dblclick", () => {
+      share = null;
+      try { localStorage.removeItem(KEY); } catch (e) { /* fine */ }
+      apply();
+      window.dispatchEvent(new Event("resize"));
+    });
+    // Turning the phone, or the profile showing / hiding: same share again.
+    let rz = 0;
+    const again = () => { if (drag) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(apply); };
+    window.addEventListener("resize", again);
+    const prof = $("wprof");
+    if (prof) new ResizeObserver(again).observe(prof);
+    apply();
+  }
+
   document.addEventListener("DOMContentLoaded", async () => {
+    initSplit();
     $("btn-new-notes").addEventListener("click", newNotesFile);
     // Full-screen map (the page's own, so it works on every phone); Esc or
     // the button again returns.
@@ -2137,6 +2367,9 @@
     $("fs-clear").addEventListener("click", clearAB);
     $("fs-del-ab").addEventListener("click", () => { const x = AB.del(); if (x) edit(...x); });
     $("fs-keep-ab").addEventListener("click", () => { const x = AB.keep(); if (x) edit(...x); });
+    $("fs-del-before").addEventListener("click", () => { const x = A1.before(); if (x) edit(...x); });
+    $("fs-del-after").addEventListener("click", () => { const x = A1.after(); if (x) edit(...x); });
+    $("fs-split-a").addEventListener("click", () => { const x = A1.split(); if (x) edit(...x); });
     $("fs-poi-done").addEventListener("click", closePoiPanel);
     $("fs-poi-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); closePoiPanel(); } });
     // Hide / show the elevation profile (remembered on this device).
@@ -2157,7 +2390,7 @@
       if (!f || f.parts.length < 2) return;
       const base = f.name.replace(/\.[^.]+$/, "");
       const at = W.files.indexOf(f);
-      const made = f.parts.map((p, pi) => { const id = W.seq++; return { id, name: `${base} part ${pi + 1}.gpx`, color: partColor(f, pi), visible: true, parts: [p], history: [] }; });
+      const made = f.parts.map((p, pi) => { const id = W.seq++; return { id, name: `${base} part ${pi + 1}.gpx`, color: partColor(f, pi), visible: true, parts: [p], history: [], ...(f.ride ? { ride: f.ride } : {}) }; });
       W.pois.filter((q) => q.fileId === f.id).forEach((q) => {
         let best = null;
         made.forEach((m) => { const d = nearOnFile(m, q.lat, q.lng).d; if (!best || d < best.d) best = { d, id: m.id }; });
@@ -2240,7 +2473,7 @@
       else if (W.partPal != null) { W.partPal = null; renderAll(false); }
       else if (W.sel) select(null);
     });
-    $("send-ride").addEventListener("change", loadSendRide);
+    $("send-ride").addEventListener("change", async () => { await loadSendRide(); focusRide(); });
     $("send-target").addEventListener("change", updateSendButtons);
     $("all-rides").addEventListener("change", () => { if (W.sel != null && !inRide(W.files.find((f) => f.id === W.sel) || {})) select(null); renderAll(false); });
     $("btn-sync-up").addEventListener("click", syncUp);
@@ -2249,7 +2482,12 @@
     initSend();
     document.addEventListener("tracker:units-changed", () => renderAll(false));
     await restore();
-    renderAll(true);
+    await takeFromGo();
+    renderAll(false);
+    if (!W.touched) fitRide();
+    // Back on a Workshop that stayed open in the meantime.
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) takeFromGo(); });
+    window.addEventListener("pageshow", (e) => { if (e.persisted) takeFromGo(); });
   });
 
   window.__workshop = W; // for debugging
